@@ -323,34 +323,65 @@ def monthly_section(d):
     for c in cols[3:]:
         total[c] = table[c].sum(min_count=1)
     table = pd.concat([table, pd.DataFrame([total])], ignore_index=True)
-    def highlight(row):
-        return ['font-weight: bold; background-color: #EAF3FC; color: #102B4E' if row['Month'] == 'Total' else '' for _ in row]
-    left, right = st.columns([3, 7], gap='medium')
-    panel_height = max(340, 35 * (len(table) + 1) + 10)
+    from html import escape
+    left, right = st.columns([45, 55], gap='medium')
+    panel_height = max(310, 42 * (len(table) + 1))
+    def month_label(v):
+        try:
+            return pd.to_datetime(v, format='%Y-%m').strftime('%b %y')
+        except (ValueError, TypeError):
+            return str(v)
     with left:
-        st.markdown('**Monthly summary**')
-        st.dataframe(table.style.apply(highlight, axis=1).format({c: '{:,.2f}' for c in cols[3:]}, na_rep='—'),
-                     hide_index=True, use_container_width=True, height=panel_height)
+        st.markdown('**Monthly summary · INR**')
+        headers = ['Month', 'Leads', 'Projects', 'Project Value', 'Converted Value', 'Pending Value']
+        html = '<div class="monthly-scroll"><table class="monthly-table"><thead><tr>'
+        html += ''.join(f'<th>{escape(c)}</th>' for c in headers) + '</tr></thead><tbody>'
+        for _, row in table.iterrows():
+            is_total = row['Month'] == 'Total'
+            html += '<tr class="monthly-total">' if is_total else '<tr>'
+            vals = [month_label(row['Month']), f"{row['Leads']:,}", f"{row['Projects']:,}"]
+            vals += [f"{row[c]:,.2f}" if pd.notna(row[c]) else '—' for c in cols[3:]]
+            html += ''.join(f'<td>{escape(str(v))}</td>' for v in vals) + '</tr>'
+        html += '</tbody></table></div>'
+        st.markdown(f"""<style>
+        .monthly-scroll {{overflow-x:auto; border:1px solid #DCE4EE; border-radius:9px; min-height:{panel_height}px;}}
+        .monthly-table {{width:100%; border-collapse:collapse; font-size:clamp(11px,.76vw,14px); font-variant-numeric:tabular-nums; color:#102B4E;}}
+        .monthly-table th,.monthly-table td {{padding:9px 5px; text-align:right; border-bottom:1px solid #E2E8F0; height:42px; white-space:nowrap;}}
+        .monthly-table th {{background:#F1F5F9; font-weight:650; white-space:normal; line-height:1.2;}}
+        .monthly-table th:first-child,.monthly-table td:first-child {{text-align:left; padding-left:9px;}}
+        .monthly-table tbody tr:nth-child(even) {{background:#F8FAFC;}}
+        .monthly-table .monthly-total {{background:#EAF3FC!important; font-weight:750;}}
+        </style>{{html}}""", unsafe_allow_html=True)
     with right:
         st.markdown('**Leads, Projects & Conversion — Month-wise**')
-        order = m.Month.tolist()
-        counts = m.melt(id_vars='Month', value_vars=['Leads','Projects'], var_name='Metric', value_name='Count')
-        x = alt.X('Month:N', sort=order, title=None, axis=alt.Axis(labelAngle=0))
-        color = alt.Color('Metric:N', scale=alt.Scale(domain=['Leads','Projects','Conversion %'], range=[BLUE,GREEN,ORANGE]), legend=alt.Legend(title=None, orient='top'))
-        base = alt.Chart(counts).encode(x=x, y=alt.Y('Count:Q', title='Number of leads / projects', scale=alt.Scale(domain=[0, max(1, float(counts.Count.max())*1.25)])), color=color, tooltip=['Month','Metric','Count'])
-        count_layer = base.mark_line(strokeWidth=2.5, point=alt.OverlayMarkDef(filled=True,size=65)) + base.mark_text(dy=-12, fontSize=11, fontWeight='bold').encode(text=alt.Text('Count:Q', format=',.0f'))
-        conv = m.assign(Metric='Conversion %', Rate=m['Conversion %']/100)
-        cbase = alt.Chart(conv).encode(x=x, y=alt.Y('Rate:Q', title='Conversion %', scale=alt.Scale(domain=[0,1.12]), axis=alt.Axis(orient='right',format='.0%',values=[0,.25,.5,.75,1],grid=False)), color=color, tooltip=['Month',alt.Tooltip('Rate:Q',format='.2%',title='Conversion')])
-        conversion_layer = cbase.mark_line(strokeDash=[3,5], strokeWidth=2.5, point=alt.OverlayMarkDef(filled=True,size=60,shape='diamond')) + cbase.mark_text(dy=14,fontSize=11,fontWeight='bold').encode(text=alt.Text('Rate:Q',format='.2%'))
-        chart = alt.layer(count_layer, conversion_layer).resolve_scale(y='independent').properties(height=max(220,panel_height-70)).configure_view(stroke=None).configure_axis(gridColor='#E2E8F0')
-        st.altair_chart(chart, use_container_width=True)
+        plot = m.assign(Label=m.Month.map(month_label), Rate=m['Conversion %']/100)
+        order = plot.Label.tolist()
+        counts = plot.melt(id_vars=['Month','Label'], value_vars=['Leads','Projects'], var_name='Metric', value_name='Count')
+        x = alt.X('Label:N', sort=order, title=None, axis=alt.Axis(labelAngle=0, labelPadding=10))
+        ymax = max(1, float(counts.Count.max())*1.22)
+        color = alt.Color('Metric:N', scale=alt.Scale(domain=['Leads','Projects','Conversion %'], range=[BLUE,GREEN,ORANGE]), legend=alt.Legend(title=None, orient='top', symbolType='stroke'))
+        base = alt.Chart(counts).encode(x=x, y=alt.Y('Count:Q', title='Leads / Projects', scale=alt.Scale(domain=[0,ymax], nice=False), axis=alt.Axis(tickCount=5)), color=color, tooltip=['Month','Metric','Count'])
+        lines = base.mark_line(strokeWidth=2.6, point=alt.OverlayMarkDef(filled=True,size=55))
+        lead_labels = base.transform_filter(alt.datum.Metric=='Leads').mark_text(dy=-13, dx=-7, fontSize=11,fontWeight='bold').encode(text=alt.Text('Count:Q',format=',.0f'))
+        project_labels = base.transform_filter(alt.datum.Metric=='Projects').mark_text(dy=-13, dx=8,fontSize=11,fontWeight='bold').encode(text=alt.Text('Count:Q',format=',.0f'))
+        count_layer = alt.layer(lines,lead_labels,project_labels)
+        conv = plot.assign(Metric='Conversion %')
+        # Keep the percentage scale fixed; put its labels on the opposite side of count labels.
+        cbase = alt.Chart(conv).encode(x=x, y=alt.Y('Rate:Q',title='Conversion %',scale=alt.Scale(domain=[0,1],nice=False),axis=alt.Axis(orient='right',format='.0%',values=[0,.25,.5,.75,1],grid=False)),color=color,tooltip=['Month',alt.Tooltip('Rate:Q',format='.2%',title='Conversion')])
+        cline = cbase.mark_line(strokeDash=[3,5],strokeWidth=2.4,point=alt.OverlayMarkDef(filled=True,size=55,shape='diamond'))
+        # A white halo keeps labels legible when the series cross.
+        clabel = cbase.mark_text(dy=15,fontSize=11,fontWeight='bold').encode(text=alt.Text('Rate:Q',format='.2%'))
+        halo = cbase.mark_text(dy=15,fontSize=11,fontWeight='bold',stroke='white',strokeWidth=3).encode(text=alt.Text('Rate:Q',format='.2%'))
+        conversion_layer = alt.layer(cline,halo,clabel)
+        chart = alt.layer(count_layer,conversion_layer).resolve_scale(y='independent').properties(height=panel_height-65).configure_view(stroke=None).configure_axis(gridColor='#E2E8F0',labelFontSize=11,titleFontSize=12).configure_legend(labelFontSize=12)
+        st.altair_chart(chart,use_container_width=True)
     st.download_button('Download monthly summary', table.to_csv(index=False).encode('utf-8'), 'Monthly_Business_Performance.csv', 'text/csv', key='monthly_download')
     st.caption('Values in INR; pending value includes all unconverted leads with known prices. Months represent lead creation cohorts and current project status.')
 
 
 def main():
     st.markdown("""<style>
-    .block-container {max-width:1600px;padding:2.5rem 1.25rem 1rem;}
+    .block-container {max-width:100%;padding:2rem 1.25rem 1rem;}
     .tree-heading {text-align:center;font-size:15px;line-height:1.4;}
     .tree-count {font-size:20px;font-weight:750;margin:3px 0;}
     .finance {font-size:13px;line-height:1.5;white-space:normal;padding:3px 0;}
