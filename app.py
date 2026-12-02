@@ -93,6 +93,8 @@ def rule(s, terminal=False):
     now, action=RULES.get(k,('Status needs clarification.','Confirm correct ROS status.'))
     return now, 'Review closure or alternate payment if applicable.' if terminal else action
 
+RULES.update({'netmetering':('Net metering is in progress.','Check and complete pending net metering work.'),'dispatch':('Project is at the dispatch stage.','Confirm dispatch and delivery.'),'dpr':('DPR requirements are pending.','Complete pending DPR requirements.'),'installation':('Project is at the installation stage.','Confirm installation and testing.'),'handover':('Project is at the handover stage.','Confirm handover and closure.')})
+
 def groups(d,c,order=()):
     rank={k:i for i,k in enumerate(order)}
     return sorted(d.groupby(c,sort=False),key=lambda x:(rank.get(key(x[0]),len(rank)),-len(x[1])))
@@ -187,41 +189,63 @@ def download(d,k):
     cols=[c for c in d if not c.startswith('_') and c not in ['Customer Name','Present Status','Progress','Reason']]
     st.download_button('Download summary CSV',d[cols].to_csv(index=False).encode('utf-8-sig'),file_name='summary.csv',key=k)
 
-@st.dialog('Stage details',width='large')
-def detail(d,title='Lead records',actions=None,kind='',depth=0):
-    st.subheader(title)
-    st.caption(f'{len(d):,} leads | {financial(d)}')
+def record_toggle(d,k):
+    if st.checkbox('View detailed lead records',key=k+'_view'):
+        records(d,k+'_records')
+
+def explanation(d,title,den,k,actions=None,show_bank=False,color=BLUE):
+    import html
+    st.markdown(f'<div style="background:{BG.get(color,"#F1F5F9")};border-left:4px solid {color};padding:12px;border-radius:6px;text-align:center"><b>{html.escape(title)}</b><br><strong style="font-size:22px">{len(d):,} | {pct(len(d),den):.2f}%</strong><br>{financial(d)}</div>',unsafe_allow_html=True)
     if actions:
-        st.markdown('**Current:** '+actions[0]); st.markdown('**Next:** '+actions[1])
-    if kind in ('rejected','closelost'):
-        tabs=st.tabs(['In-depth Insights','Sub-stages','Lead records'])
+        st.markdown('**Current:** '+actions[0])
+        if actions[1]: st.markdown('**Next:** '+actions[1])
+    if show_bank: bank_table(d)
+    record_toggle(d,k)
+
+@st.dialog('Stage explanation',width='large')
+def detail(d,title='Lead records',actions=None,kind='',depth=0,den=None):
+    den=len(d) if den is None else den
+    terminal=kind in LOST
+    explanation(d,title,den,'main',actions,kind in CREDIT,RED if terminal else GREEN if kind=='approved' else BLUE)
+    if terminal:
+        tabs=st.tabs(['In-depth Insights','Recorded sub-stages'])
         with tabs[0]: insights(d,'terminal')
-        with tabs[1]: sub_table(d,'loanSubStage','terminal_sub')
-        with tabs[2]: records(d,'terminal_records')
-    else:
-        if kind=='pricing':
-            for i,(name,g) in enumerate(groups(d,'leadSubStage',('sitesurveycompleted','initialdesignrequested','quotationexpired'))):
-                with st.expander(f'{pretty(name)} — {len(g):,} | {pct(len(g),len(d)):.2f}%'):
-                    st.caption(financial(g))
-                    if key(name)=='sitesurveycompleted':
-                        n=g['Project Value'].count(); st.write(f'Pricing and vendor margin available: {n:,}'); st.write(f'Pricing not recorded: {len(g)-n:,}'); st.caption('Missing pricing does not confirm dynamic pricing was checked.')
-                    else: st.write('Current: '+rule(name)[0])
-                    st.write('Next: '+rule(name)[1])
-                    if key(name)=='initialdesignrequested': sub_table(g,'_design_status',f'design{i}')
-                    records(g,f'price{i}')
-        elif kind in ('documentssubmitted','logindone','approved'):
-            bank_table(d)
+        with tabs[1]:
             for i,(name,g) in enumerate(groups(d,'loanSubStage')):
-                with st.expander(f'{pretty(name)} — {len(g):,} | {pct(len(g),len(d)):.2f}%'):
-                    st.caption(financial(g)); a=rule(name); st.write('Current: '+a[0]); st.write('Next: '+a[1]); bank_table(g); records(g,f'sub{i}')
-        records(d,'main_records')
+                explanation(g,pretty(name),len(d),f'term{i}',rule(name,True),True,RED)
+    elif kind=='pricing':
+        for i,(name,g) in enumerate(groups(d,'leadSubStage',('sitesurveycompleted','initialdesignrequested','quotationexpired'))):
+            with st.container(border=True):
+                explanation(g,pretty(name),len(d),f'price{i}',None if key(name)=='sitesurveycompleted' else rule(name),False,ORANGE)
+                if key(name)=='sitesurveycompleted':
+                    n=g['Project Value'].count()
+                    st.write(f'Pricing and vendor margin available: {n:,}')
+                    st.write(f'Pricing not recorded: {len(g)-n:,}')
+                    st.caption('Missing pricing does not confirm dynamic pricing was checked.')
+                    st.markdown('**Next:** '+rule(name)[1])
+                if key(name)=='initialdesignrequested':
+                    for j,(status,h) in enumerate(groups(g,'_design_status')):
+                        explanation(h,status,len(g),f'design{i}_{j}',None,False,RED if key(status)=='rejected' else ORANGE if key(status)=='expired' else BLUE)
+    elif kind in ('documentssubmitted','logindone','approved'):
+        for i,(name,g) in enumerate(groups(d,'loanSubStage',('bankstatementpending','enachpending','nachdone','fullapproved','partialapproved','disbursed'))):
+            if name=='Not Updated' and kind=='documentssubmitted': continue
+            with st.container(border=True):
+                bank_pending=key(name)=='bankstatementpending'
+                explanation(g,pretty(name),len(d),f'sub{i}',None if bank_pending else rule(name),not bank_pending,BLUE if kind!='approved' else GREEN)
+                if bank_pending:
+                    bank=g[g[BANK].map(key).isin({'nps','bank','npsbank'})]
+                    for j,(label,h,now,nxt) in enumerate([('NPS / Bank',bank,'Bank review is pending.','Follow up with the bank.'),('Other lenders',g.drop(bank.index),'Additional financial documents may be required.','Confirm and collect the required documents.')]):
+                        if len(h): explanation(h,label,len(g),f'bank{i}_{j}',(now,nxt),True)
+    elif kind=='summary':
+        for i,(name,g) in enumerate(groups(d,'leadStage')):
+            explanation(g,pretty(name),len(d),f'summary{i}',rule(name))
 
 def records(d,k):
     cols=[c for c in ['leadCode','Partner Region','leadStage','_raw_sub','_raw_loan_sub','NBFC','Project Value'] if c in d]
     query=st.text_input('Search lead code',key=k+'search')
     if query: d=d[d.leadCode.astype(str).str.contains(query,case=False,regex=False)]
-    st.dataframe(d[cols],hide_index=True,use_container_width=True,height=240)
-    download(d[cols],k+'download')
+    st.dataframe(d[cols].rename(columns={"_raw_sub":"Original lead sub-stage","_raw_loan_sub":"Original loan sub-stage"}),hide_index=True,use_container_width=True,height=300)
+    download(d[cols].rename(columns={'_raw_sub':'Original lead sub-stage','_raw_loan_sub':'Original loan sub-stage'}),k+'download')
 
 def sub_table(d,col,k):
     t=d.groupby(col).agg(Leads=('leadCode','nunique'),**{'Project Value':('Project Value',lambda x:x.sum(min_count=1))}).reset_index()
@@ -234,9 +258,9 @@ def node(title,d,den,k,color=BLUE,actions=None,solid=False,extra=None,kind=''):
     import html
     bg=color if solid else BG.get(color,'#EAF3FC'); fg='white' if solid else color
     with st.container(key='node_'+k):
-        st.markdown(f'<div class="tree-heading" style="color:{fg}"><b>{html.escape(title)}</b><div class="tree-count">{len(d):,} | {pct(len(d),den):.2f}%</div><div class="finance">{money(value(d))} · Priced {d["Project Value"].count():,}/{len(d):,}</div></div>',unsafe_allow_html=True)
-        if st.button('In-depth insights ↗' if kind in LOST else 'Details ↗',key=k,use_container_width=True): detail(d,title,actions,kind)
-    st.markdown(f'<style>.st-key-node_{k} {{background:{bg};border:1px solid {color};border-radius:8px;padding:5px 8px;}} .st-key-node_{k} [data-testid="stVerticalBlock"] {{gap:2px;}} .st-key-node_{k} button {{min-height:25px;padding:0 5px;font-size:12px;}}</style>',unsafe_allow_html=True)
+        st.markdown(f'<div class="tree-heading" style="color:{fg}"><b>{html.escape(title)}</b><div class="tree-count">{len(d):,} | {pct(len(d),den):.2f}%</div><div class="finance">{money(value(d))} · Priced / Total {d["Project Value"].count():,}/{len(d):,}</div></div>',unsafe_allow_html=True)
+        if st.button('In-depth insights ↗' if kind in LOST else 'Details ↗',key=k,use_container_width=True): detail(d,title,actions,kind or ("summary" if actions is None else ""),den=den)
+    st.markdown(f'<style>.st-key-node_{k} {{background:{bg};border:1px solid {color};border-radius:8px;padding:10px 8px;}} .st-key-node_{k} [data-testid="stVerticalBlock"] {{gap:5px;}} .st-key-node_{k} button {{min-height:32px;padding:4px 8px;font-size:13px;}}</style>',unsafe_allow_html=True)
 
 def connector():
     st.markdown('<svg viewBox="0 0 1000 20" preserveAspectRatio="none" width="100%" height="20"><path d="M500 0 V10 H250 V20 M500 10 H750 V20" fill="none" stroke="#94a3b8" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>',unsafe_allow_html=True)
@@ -273,10 +297,10 @@ def insights(d,k):
 def main():
     st.markdown("""<style>
     .block-container {max-width:1800px;padding:1rem 1.5rem 1rem;}
-    .tree-heading {text-align:center;font-size:14px;line-height:1.25;}
+    .tree-heading {text-align:center;font-size:15px;line-height:1.4;}
     .tree-count {font-size:20px;font-weight:750;margin:3px 0;}
-    .finance {font-size:11px;}
-    [data-testid="stVerticalBlock"] {gap:.45rem;}
+    .finance {font-size:13px;line-height:1.5;white-space:normal;padding:3px 0;}
+    [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] {gap:.55rem;}
     </style>""",unsafe_allow_html=True)
     st.markdown('<div style="background:#102B4E;color:white;border-radius:8px;display:flex;align-items:center;gap:18px;padding:8px 16px"><img style="width:100px;border-radius:5px" src="data:image/webp;base64,UklGRhAuAABXRUJQVlA4WAoAAAAgAAAAAwEAxQAASUNDUMgBAAAAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAAABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAAAAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEAAAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADZWUDggIiwAAHCWAJ0BKgQBxgA+MRaJQyIhIROqbdAgAwSxtu8wN1Y2tHAZP54BrANd5+AcAj6AE+vIFiAeQDZPpQDFK1VbXrX/S86S4P5/8cfHj+c8Zvm/9t56vuX7t/3fvA+En/h9vf6T9hX9GP9T/gPV8/cDoKf/L/wfed/mXTO/yL0AOtd/S/0Vf3j+KL9VfQr/+3/lz2vzIeDmLXlz90fwP+W/43+G+gD1Hzn/X/mv/c8u31H/e/4L/7/9P45fjv/c/x//27h/IT/mv7r/3P+l+bXsN/Yrnd+kx2M/3/9t/+n/h+Kbwz/x/3L/99Bf/fv4L/q/7R/+f+N+//2Z/Cf2J///OIfgb/ff2b/9/87/e/Ut+Df+7+/////2/8P38fIX+49mn+Cf73+y//b/z/v//6PsA/9P7+ds1+gH/c/f3//nWK5K5TbEcWjLvVOvnidvtumReUU1dMCVBs5zGtMrwxDpDgbqL9nQpaOgJaomixu89gOaKvYFix956nLirNluxXzlA9K/IvVw9xCrf4V3pwNPX2L/3dOf/Znnyz/JkbKtetil83QOpVnyR1utCLkWa7+a/y0HUzy7GN945UQqxyukDixqRt+eJr/97dh/Ltl0O81JXG2LEf/sSf5D7JyFzZiMxaBGywMNhHLDwhQPnV+u5leAAdcaAsU6Nk+MRwjSsqj/Q+Z0SkDv7lONy61BHYt3JP2OhqXjyTdy3zqQF039XD6o3zeURaReQIg1mVfjRR1yMrF2p5GNzcxX3O053YxUTD7wAFppHnBf5adbilk5r+QEWqwKufttCT6vBSyj21pzxy5z+Ifx5QSqmVE3dYxeucIROiTpgc3Ws3v4RIds7/aIAXRcXlL/yqUUpsQlFJm8Erzq1x3M0ueEaQaQw9iwnLuuphDbiRU7DWugjXU84woCuT1aal3Bp1VGtsdh+OieuwP1CfQ+WoVuJYxR5dP3HFG60jjRSmOBVbqzLG1ceIdj50fydjBh7FIKCQ1zuelPj6MlJQAvwYgh8FznKL3Q3L3MV8iynB1T2qVftPoMZ1V13gq0DhEXFJxLAS+j7JIKRNsC3iHY28gM79UPNQWzbcutd957eHxwcS+i3XNqL6gno0WOoT0zT9PMVynTsMSubqBPKLrGp6USTZzKqBLu0KfHaMjlx75G09H75TFWTO4YvWRSnzs7OPGyWdL/Wjsxv6oXozOuKbhqfDExvR0hLqaw7zMVdDf1T21v1k7pzPWJePpN22/S6rupsXZPKYobQX7W/Q+91MLewPI21oA74Vy98bI0sqjFzd+GqQmtiZQaY0uB6Q/eRyMfCS85vj8MGW/ho+ornwacv+86aF3HzQJaLCbOl8VL1ZRXkB39Rj0jBYw/w8RaJ5wW/OOH9TEdmjgs4i+xRsV7RJXYIGE7S6Bt9PEYaBD2uW1z5yPa4CZLFdE39dkDm4KertnlHEyZOz/r89hW2IBdtJeHYoapGQf4CDXp5faycwqlgMPPv5SuBxS8g4tiM/Vkz5LuDwZ1nYuu+y54LSvIWXOEdjzFQ3oZXE22ej56Ob4X5Jsc9xyIE9EweyRJqKHqyCJz691VmZS717AcoWuoVYaYcZIWpqnjXIsfmxde2vQB4AD+/stzcnMu7rY+Hx6CiDi+HYXQ2xHfXsX1W5ePazgCTOUu7tPGwqhgLOYX/ND1vyuCJm09ntLQJ813Lk9nsIl5in6xhFGZaEAiI22L2GDbECknRQ5OU8F3YqgafG/cY4gWFFJK+N3zxqNLqM4pnYb+VG6yWThNE0ZHnniD/kCpoWXFDKOgycKSFZk9q23TIChMxSBySxY21bKLtiUO7LVGp+IvTPOJ4oxAMJ4vphLQmMwj6yQ/lNypnuXm49nP7ZavEEKsf9SMi7AN6WIobH1tWBBViy1/Bnqg3nmxfKWKWhQX9P47mipA5VkC6ZT/pK5Wl9W9I82nY2oT0maJJczfC+Hrbq2fMInIppmwX6XDP54rhvgeztzm6vwT3UEtQmDTX/45NfEH/e4NcR063suLhqGZlqWuR7f7BMP4oFYzZozoB91PiBd8MZDIn+lPpz6D2q7kEyDnxizLOnPY/LR4AmKmJSDnWVD+FGzIHFKsYL9b8z/xbFJd4YLBMjYUOA105IQG0fDRqxgTj/pBn4ECH6skBYdmIx4gwJAzta+2e5Z7GGbRbduoCErK845Hs8yGVi6FS6+lGe0nrfo5j5bMG9H+cOujXKcwYZ1HXUqQ1Wkpz39wmAisWyRIG7K6bDZwnQTJjAxnRBy4WzL4ykPUpaSMLTszhtOykXjbux8T6gbuhncohCfx2IU778lH6xVCamGqI31KSJbvKvbnXh1AjJ/f3TaVYAXM35xiMajJPLhtZCqbFu/zQzyPnxI5RYKWlZemwjr9CvNBlmsdCJw7DQa8Fr6dQ9gj9mSd5Nr0IprdD9LQjkvIGKzv6q17A1to/KkVHdGC+G6A5lgeqAFA3NLNeVSwXLovxdPcvYTl53fuVym7lkYehkT2M8eCUUQWLkcEMmN9OeFT6bVOyiwDRVQXAgFYLJV+iVP4MPw5aAJHcMjI0caYKIegaU+Dy1Dvk9sXeJy1U8mzvaX3bAt5T2pRWOaz2eaq5VApPbzmy8IdFp/eUzlMr6+6hb96bSsCuQd2ufOSQOOzgYHfCd2/y2+L4XMkb4viBq4BFt0cOJy3QcKbFBLRacGxjQGy1LiPZuvAiQ3FeQTCk7MI0/hVj9k5j3ilwzIwLTgm4gvVjYucgVYKjXEAdmmZBumh37es/wYoXGsPjpSrqwj7jc/WGLe1Vv4bG2bT0tdtV7kU/gsKHewOmdDQOxa7WX1AIBKfTWJEwwfVCOIq7q//E/CVN3EzAdo9kkoE+UJ42n+0sSHQROrERvMmfo+Xsk2Y6kDAzfhS9ardDad+JA/8uWbE+DYGZh0mgCLEmgtD7fAv1u0ssKGy4j7THp0LhXT/TffiG2E8OMlUArvkhUdsFydPLNfC+7KXVZvM2dgDuAzc/fsOUDKYV4KKUChfiX3/43LpuexcRtmz5A6X4dTOTDwIlFcJWyopzqLPl2EJa+IqgBzT3pO7Tc6gxi1yMUA30gO/g4ZCx5zUoH4sIS5FyLELIrMqlipiWWARL7AbBbJPITWd90emzpMFnv8BPsgdrnuatt1QgUgKR6cxCBXQXqcESCPHIjiF6qerjTSTQZDNX01CKoBuMYq6JA6PShqDBJTFsDUmI+p7i1EYjjG9gQW8bPOS2I2qk/LOverYrIdNgWiwVGLc8iZMqnXniLx/H0DBuOu2G9zOmJFVRkXhCTaulVk5ks4TDBuXxdCOV+ZxeUFdPAB3Qfg4ZgNUmTvqG4E9TS7VSX4tqeupmuYAg9pE+jaMuCikQLiee9n8icDLKAdHrwNMS3R0dRUlfjCCwZxyO8R8R16KRYHN3XFTdZfRhN0bmqpJWwjKai4DJ2Bprdd08jGW3x19aVg8p8ITGFEXWxtpjfrocPIAmJQ7P7lpumsvRrHGL08v7ku496OHqns7MHnNS/g9SHIW/KEyJhy+eapXyldZyYsiuVcFHDF8ade/VcWBpdwp4yDTiUNG6qNGh41/5n5hU+1PvQKPbsb/FAlq9vBxXej0zQowgpUMyN1oPrYC/TWytobSPms9NmQmEV/B4kqzDHKstkqN8qrz7AdKKkGZZ1VvDdjuxdxlLlBuKLm90Csn+mQ0TB8q05DsBmt+/FbRjKvVISrNL/8NUas+kfLaJMt7FsN+6XJZnIHYmisRT/1j9q7RlotqqjQiWPCZR+wm76Twm+f3pD8r1tydskURMuDUM4gP0LRrucOLQ+uwJucycxwzMI6Lm6KgHp32iDInbWwAr2IbOHI3tObV/cLmMEi5g3qdwRj9iePyrofIKzWbnVm60a1WXd+0JgwUzCTLYCmxGeUQVrRBSDcYzMm9RZIEIsxVUT3kqfxxcAjgAK8sU7wLcyqHUZVFvRKTyDcMyb5G45akxWYeEWy7rbcr+EbEaRJnY/4NlErBqvw2rq+BNJkXqb2vxg85etFsGISturpcj0AruTPm0X5SPxuhvRCcoKF5SEJwdVEqMKDt90R7rucVoWJj1vSMdT+oQPDgiDW36umsD858U3Rwt66qF76it6pntZdap5d//zS4JrUcm0j1NxzxV+iRAQyWDqaS8gMXEVUpVr6Av4ppxK3KY8fm6L34/Sh79ct/6WUBuX10vQpKU8BfhNUhEVJZAc6Lfz0iVu6HLx8TQB6HFlPUAv+5bx9x90zsWAJDQeQgdtUGtJH3zrXCdoE86eXrr8ZRt0qAlMLN60Umcu01p/3vjW/CXrq0mTA9L9QQsbFtfPjCKpfsUXNGJhtdVv1ReQ3etBn2gQm7oDuTsDn5XpSUnWoyly1bXKoiglS+T5sqC/Y5gtHVHm7JBgyd/wvfyJ1E8wI51qRjWJFJSsXWkMI5yv1Uo4sbmFMKqcpHqgVIBfEm3ljcElAwyPyR2AlKc/Qv3iUXl2VjbLR3NSqJKUFaYndTtotuX1RELnifDJV63MN903gVKOibtoD6BDTL43ikuC1Y7LXRmHvDu1IvwmSdn9N72p49nsVNzknSuC4hoVnD7I3FdmKVwL3SINQ5Qh8wkCOD+3xtWeo3CFbSY/CxwS1+Jx7aVtiXCzArGyKl9cz4h1DEN7G+z+H5ZmjVZcIP7xidYLKmrkybT9uCdwGOGwxkz35kigQLA4hJbBkV97D6ajiaIpA+QrBKlsdk/jKjFsG156Ul/+1aNUVzwYryeBi3p2jnQ9IIy2QZV7H71SRa9May2Jq+Um/v2Koy42m4LUuTffVqw2Xo6ZLFqVPXs7GVx6MUbI/4GpdWGm8xck/LMZdg8/oeEE0qQrxPHY03HgW73cihOrC87j8O4IEEGUlRZ4EY0GOCG/JX11nJxrByD5VisuXO3OBeLN83yP6TVosyKbQEc3X9Ioyu9bnoH2aK5yo3c+OLnFGxRIH0G15bOF4lTMeQvPvRh78ADZYQFc9lwujpsElV3KgomR6DBuxCEKiIPLAyTven4P4zntCOtj6uuM/SNtxNJL7A6j9xi+ZIYS9a1q9sNJYFoUTdNdQO/xrXfutZFJvnNp5UfAFwqaQx8LTpqFoCZ20Y03xhZnTgkJ7t2gBOzbwijLIJpV7Z0W1WRYV3Px6UL2ImEvTvaEOONRwSWdaHL2hpM4Gy8zYWbuirUW9lodDKeY2gFSUhHsWslRXvAEnJzv0j4ZxDjsv5E16G7qFFndhIH5n54bUCvudOgQN+v0YjfPIKaMXwJjHl5WVEnfKXs5NCGdjUDGrfGjNcU1rJ6TAVpguzhcj43f8VysTmx1bhQv56p/Toqdn1VKMgN/+pSFIh2dlKW2r69ZwL2+01bH4FJDsUGC+BVKeeUZDRg6TENGaa7A91+NcmuWd7Iu7NLqaMFot3wgC3mqjQ2vdBOLxN6d5vYTr87FQucuaKs3ZFiFZPMpa7xwNgCLGGylHEnxaRe1uCacqrDNbJ0QoTJ/RW40sXroGzi1ibnCPVz7xWjK+97/Ba7CBE0h6zKN9SQziKjmgQZJXVzdZIPUut3nvmP8d1nfKwOrkCesZ6mILAgPQSIwS7l/praeFSQls2CtFtueH58Xf2o5M2NA7NX6XA7//5ln0ITPWAHlCEU6bDdOAKc5GHT+bK8BAUjLBVmnJO/ltyWH0XNTNhTquIzhghp75wR7x6rLwtd+2lp12y+3B+FIwGAPkQHTnoYxTQpkpMrjhBaTI7zsaGgmKwTbEaG72g4Ajy2P5UTUEj4zldpu4IWOVhgRRjkJVdOpTs0cszOyHtEm+y10TwDCo2trQc++1kiy6bi2GxjoV/JJpOHCukBzGG+p2TEnmD3EQ37ANcsBhUG0nok+nLrj7VdgiKY7Ix2obYFodMO70Jkq9UpwO2lDPJCVSlZkpEKc3WgoNf2bLUuOdEJ2R7CRPZoEyvlis+tthGTwr5+dfhCDfdgtzv4grmUNkCjrqmewHHshGCG5r6svPvr68iVyGTNs5iWwHGsYdakr1A4gCGTrR2j1CazRzHQXd03HWfewlbrxIZIqrUCuuNqGPiTTpdXmdwLod7zGxMcwwAdiZ0tJYzPj1qE7DXXc2N/vYiR9JP8mpcUu9SrBUtPjuTD0nk2YnbXkJQeS3oHJJV2Pyra63axGVTDZF+VXQ2RmzuyIAmmP4H11hfgzEHwz1ca+ZhwBs2U58qPODiD00xiZ5xW3QSPo/JRSLX2+vVPWNY00PsWaKhf+CHLA8HDzsIrrUoaJcaJhPZmR9QeskE1eZ9fj0ewxNu8S0ftGlvx/Y7PqIuNHlNloyT58CPetY4j4hvsrZBxbjiWNtlDbjFHhkqW3SZ52ruhgPyVogeq70pdO2jDRMbbhaTdf1Gjl1vmCD2kDkvzuwkMW26hc26vkkcdwYnz3lZahv9ujA72cJcnWQxwnblI7aAoW+yjvwqaPt5/ojGxNe7Bp/REem5apaulUQUHqMCw/dm9qgjXGEumIdfeLnkB4UcaUQLRj5rR8+7bPL6n7ud//rc2BKZyfhVF+cI1k5KfBpPL7HJuWWhzlg+Ag4H7dBfHm75V8eif/0LaKThfm+y+mB46G+PYkPqKGpTYFLHd7i6Io9wUTpB2Q7axHBBRLv+5fQalnCYBlcjhOS36YneuI7VTY5BX1xhyriiuxSO0hZ5IQDfCfORnvDtYFfbNtuYUWaQab4WJCRVw8fPb8Z/qRLXw5dFz/8YoDZvMTbErb37DBSF4INz22CVScpOgVRk7ATMl/SPJW4eT5wCHkKpvwWVyUV8Y/hhh9X3qmfaOt1Y1Zx5jEOAgkUg6cE7NQfX/muilhAkyHE8vGgocw2rU//VG65l8q7xoaxkQcgkjQ9uh/Kivmv+DAASnwTR+g+ZxOl4+OnK7YEv25zwpz7KgiF75xP/lXq6OkO/Cvmiy3ef5nukqH0LxtWICft+0pAazr0RrXggSfTo77aof8rs2U5NVvlnQTqB0NYUQmDCig2QkdvQYillFSll2yt7A2YyqSlo8qtsd4btQJj89Z3wiofiYhcmlfQOqt/3/xEOhXbCWO2TcRZ8JDg3bfNoKgQ9usJVgz1cIdyvBr9jq/Jsf7HBGMfC9ejwJ/HobqUoPTSo4HsCld7hzDOtutfMg8vSHpWdJ5oNtu4wWwPS7DMa9vTM5C4kCJsWlUJFrDA+eVQUFVPl24KG7Cu1CH1YsKoXZSV2YMynAyqVmwQUTjFBXb+JeTvBbqqTOU+TgC08yXpcct6rktGom/XbAk3dL9NRIWzEnuCknlotcrehl0iFJYozhKygAXTTsCBzbW9GshlodaH2B3sMcu8HdlXdcVYIQvQ8K9FToBzDKGXjoN4l5PQvDPIHM/iMgXJMlcN3iDYOF6owNTh65S3c5YGZqJdyFcCnGEyFq58RuEkFovW2tq8ea4kwNccnTcAqINMkwnJiGHdoEfzqqT/pk4NTsXKLP8iwmNavSCLcCHRbNUNsAeLy9PilGf7wI5YCMCbj5PhWBT5BOVWCKlCIG4MAvYDPffU8TON8+njgav9rAk7nsXI6bV4HchpXFPS2bcyHpJMJTeehltX4wVrc7tUc1RdeKu+KqClbUK6DBvRZ+CTGwJkgqa33c9zHkkTGwdzJCH+9Rj5U4yGrHsUl0X/39dhnFyHgfsP/ZYth+/X4p2bUSsOSViIdt6CZbHG5vKsM34R3wQEdnqX1qhyvy4FzhNoWtQSoz+cMH6Bf6fm4YW9l+0r4B05FYnY2t2x65khfg10HMHZGZG+9DVyb30llL8W96AvY/6SqEZPkJxhlXe1Xx7IyR5ZVKs05LbRlG6Di2lmZOgWZ1AiMpcJI6F/fSPNXKuNg/rXeNQC4cZ8YOyPY67JS6rS/gnH06mLrMycwVr4aAVU4PCVGxk2iISNE0Zof6GDD0P3z6riISI0pWNUUEOt8Y/IiUbEc+ZNIS+TN8QZpbFF5Wzv9lknD5P7osuUlZ41ZBzs2oiQ2snf3sf0MUJ1c/mxuJECXmHl491klt+bBTc/SFkrMnl3hyJ3gdHvkDNg7e/E9/+DSDC/iXxT6k9jpmrspH8B3Rja4EuHaMG93NrFkXajS+oKBUbsQzGUf79Bd/wnVLZgj7gvSaJwi7t1KI3zki6KYuLqdYuxJJqzez9WbvFuV1qEb0cYsr/GrQk2pmTeiJX2Vztjgt3gq821SxzbcifhcyjKoBTYOjkQ6jWwUCAU7Ga8KrnWZ1iFZmjiXOGPpn5drZzRCny9x81H4TjS1zN5oAr9LCaobNN+Wnl6xkYXITV+VqLWIfyiYYrdZWpEnINCl1Ho1/HNGVxEsmMq4Hzy95dryeOSTCcdHDTVSiQMXwJotC/n7m3t/kiW1W4c3f/PlbY/tK73476VWptyIWYCLlzoo6lEVy3ScRBvM/edQIbX0v5RzRE2QDDNo4+jpVFb8vmG5JCQE0aFN1xUzR/47QjVjk81lXyuCkVSG3A+RN848HiSMNIbNMTnzio9pk4bTV81G7mQCpAyvxfOmKso35I9R33ZTGV3HvXcAEo55H795N5vdRIyHVMSVFWLya9xR1YXuiPR11000nPy34PsOEO6m6N5zc2UErYWi2PZjLIO9KloMSWZnw+IfZOe3k1SlpKRBH0kc7xOF3amncMHrPpEiWQstcbx9BbPNVL32ggPenohmxVrQ1OydpDQPntKfd5u6AH2w9NFnqGxs9lHz0poxjb6PT3h6854WsmOVhxsJp71ISFLGk6Tu9dNhXIW8g+n7mxTS1O1vsaRYsNEvSJzJ0j58riDYSvej8qFTA5sdku2Yp2D2r8sn6Hzesd0utnX8aiVnbhcHW0tDl7kEKnwzApZOAZSLzZB9Er3kd6H9Ck90Kh8kfj83NX3oShuob2llfSFCfNDVJ1nhHNRPC1jYvXIo0DzyfVpG1NCytyXiOl1JgYfUc+GYk+RfuC5uJphvFqB2am3u3PR3kcYzz/wECu7P5OKpbH+Rw/GeUg+swrp8Hxz27wjIJ1wu/h/a/ekklTIecJZyFatEnwSHfHEj/YvcUPhH/rjVROtCFYH4+kWKtZOM7hFW03v0FqLIlY26hOSRqxVspbfbu14jswgs62+NsHHYO+HcfDRIMQUXnqjQQ5qGJZ1J493tYtHancn63rqF4hwAtpqtJzK5Zag0G/aoqWataWvcv8XItuLcW/MX66BcKR4w37qswQIyVBxfQdWycjtlDXjOIp7PH/Op1S6qj9JpuaX7Sk5sDs+V+bWeys2Rc4Tj4cd9dy3WBYN11vzD1SO6KKMbiBgesHIrUnk5Tf1AQvMvwlFTE6irDjpNmWXcVy+80AS8MZSgVzgZRneEuRL+L4OAcAxo60n8T0XG0rTx070wUmb70HiwQrnU9Dj7Xm6zXnIxAo8NJkQmGWs4XcSQvoqGT2OdUGV9PzHEsNPux25gvUqO3uYdPUW/NWQbRh9W+tLhtrOdiK7LU6n11Q08Wy48rSr2SGB+rWixxi6h8lOtvemZ+ZOvYYkF9eVxVeCKRFzP/jGer5wpvZZ8487EZalVnWb9Gb7ENk6vsPLovIfQpiRmvURgmWNsuLMMd8LXESC7RCGnA9d5+JDr1wcLmv3h9PvO3Koox+7LZ3RrU/YaKBdAIPeZJA0DUJCUrNHDgNe0l7VkjHil4/MJ9TbqQTS3Wt76WOO1Lopu/8o8CHdtLa+Zj9N9tpPwlyyw38VuzlZtyZJorurf05d+anpZkGv/5wUE21T/0d8yrQZ41aZ1PkwcLsGI0+jJyP/+alx1H4cnWLFEIJtd+hAuLI1PblxbKPenMKmj7tr2pfKLfK1JcSLwYqF0KgwtyqCRRprmz3hzm9H+n2xUhWtAP+pPR0ty3ocoSiCUz4Un7WKjpH89T5JpcDLxwz0Xok74TIH5v+BW97nv1IbZDnSG2PmeFsqmmEzqaR/vNzvDCZlTtAUYeow/83ypZYsE+cFnmpa0AAifEPD7ggAnfHsThv2PGaOhWvfqXhyz316tv6uDAJf3YiqRPaCLt9o+n4wYRwkdfdv8L4rLgkoiE3rVCanD+jgTOkpd79xM0pFS2x1l5Poi+eskix/q5BUfwIKLzHL72o2y1bcY2hl0xzvep3h/FfPz9tETWOOE+jpid3n6Yi3IEVNp5e+uYj8cytN8587VEHllpwU/yNPGxehHfJ6/ohTVkur3Mzt7YGjdy570qik0DrdMNkrsyKvc3wi7jiH/m1zZi5pr+Spac4eY8wlGP6GXvVtQWhI34NnAxNDzYGqRgCfWeFFrAKrUtNxTHknaGUu32S0iaIEkDT6tIOIVWF7A4JD72TdPYdjnc6uQbehkP5EC0YM/djze56B2OrNTsGPWKx8DkxPMc/R3JjyS+ugrudAHMBloMSYH30BNGXkjpYK3k9xQTuRsyrbh/2f8cpkN4V3zpf9Lhi5GKsc17p0Fkqqrg0i+MhpyYQRiXWRgOpXEkBwSbdUtWeELNxq89XPBK2IBto6Mj5bPF+qKsOdP4YsA6cDSndAUa1sL4F3M9AFy3Xb1Wg6N7RWSFzj31D3y3jw/M56yVAyjgNywwcwJrX1wcufOFGxhxuJFfdy69ZFD7fLBK2/kPPGbGAHchG/7jS/HaxMPNZNkuFEBDbNoJ/Hs65gCm6Kk/UJRBn0NyRmUf/iLMafx6LJGWT7eJ7YiRS5pUvS70OI9stUc57By2/AZr/oc8hXiZoJa8tnnTlEF+WvJ9P18ETZo9H05vf4BuCOBs3OTmLGG24bx9PSdrmDstgOlnHtG23funG6XZrVeF33Uh7tYE7flmpjnoCcO+svyqnNplTg4uavU7AERTWBHo9/NsIJ/k/pXSY1ovvSe1IDcffDBXAlAFseHxggNGz1qv/8GW17q1Gf3tSIBWAQ6iGqgvMglrzgCfLcBFs1fgFkiaodIbUKJWUwJ5dKIunxFxGmMxRdsEYtxk1fieMA2CRlHUG1eJeEX3AnOyhyRC28Qndt3HXZQs5vzcGdWnubQ+PSUwlWOB/S6bfRsulpZCTvMvt0UGzBCabvpff8R0yfJ9WZaCPrvTebo/x4FH9KGJb0L+ue7kcVWevgPvL5rdBljDrc7GzbiBxq29fJGwWNoQ07igG8jMAkfItXYZ6pNHTtBIrCg6Ucc80JxMybEOVi/VGrDZCSzcFVQCg2bboC6nT7XUTit0DSdXf9SA9eB/d3cya9ZAIqR3ZEfinTQ0u+7VY0fPUlmE1FV377NsvyCdA7PqVpoGGaFwpN4Vx1JT1lt1nOhFnBiyfRljxtzZpWbFFMIimW8oIWOmpUTyox7qHGOd4jaI7IX/jxinPApE6mR9vZHEOnQaxKmU8b0s5RwPQCm2S/RK+Dv2Yl3eZWjOviHNBDh9Aw6qAOwq+cwFWU3Gj1rp4FMJeuB5fn76/6FgVOcK1KxnebW64PBrf2vbU0ic53LbR8iRfzJA+wMgeMQCnUMZ/EGom1DrrKPn1wp3sW+KLMJw3gjpH3yOvgSihQGBonlwH4KpQQiom8t0H1pJOsfczHVzg/4FMIBWR9ioSNwpzdW5Y/aw5Fqef2etwL7SAhLxulqBd0y6vsp61/8XwkoGzeNvzQip9asGfbcJHpqAgCOykjNZBEOBYYzSssnvzbc3nEq2KYRhlrM0/J4STJWuMFOX2dnvu5QdYi1w8BQh2RNjUhErJ/xk8kRFxGwSncU1ihcNC2t4mOjQYOFIWOAVVYAiQErEY1IyAUMQeSq0nKITn8q5Inw3hW8//TJJOarzKxWnVUtZKtFPpFVTB+LqkpS3e9+qyASCYr+QfEYTKZUoWJSZKAV6VuekLCU7rwsZuZr3G8XoO473BzJE9Oihd0ziUi8Dvdhn74nbatj13eZkEK+Vakg/2WI5VnS52VF9/WQA4/E7oR9a/GThGYfuaT5LGmWwrgfiw5KQy3K19Nq1SDr5zUD704rlkvM74lS4HUSGdfLxREjepmBeW4LgIaFckFcgLD4ubeWLFtfZkkaXEuSIu0uYPGcwgUzHHJad7mSdernK796sDHGjeygfujthfLdq6nDZKZskvdPUeSNnw4CdcgxPVmgSoJkLRvHWLVle4oxkgVEvYjxEJfOkeNoVa35sPqE4FPLZ7Xr36K5PQ/+GpJKZoBoryDsPcMNR7E94bb2vn5+WDNYErlnmACVC2WEzaOHdjO8pAAnxePbwLGgGvFmbIKVuQ1xW1Tw9SdOCP08kgpIklhh9+IyfvSnznRIAcVdfmE9gFiG94ksBwSI8CqjBnjL89IjBiTnIWe4yC7ICIN3nilu5VFbu2E+fL3642TpbJZBI5d5sE7SVMZH4FsdqD/+2Hp/8ah4UZHeT9bjXV8yxPi+28eKyXD8ufG/DaM6KLDzg0T/xoeDLRcIBP9uln67k7fO05OixCryj0ikw/b+MwBlvxv2N8cAkWfR7Xz0si5+noP4JRkIyVgJukGIQVnoT3DLIu8IyZsbsszP0X7zQ1KluYyt+WNIAWQ0/EfjzNh7j1mWp9VdJYYFysg7b5rIVLsOrmB2pwEQmA22cnm5zeFaTkLhIqr4V0Xj4PsHIpHrUcEeBftLcP7893rMVmd11QG6PqG5tRmDZPXBbfr4FSx4UNzAShk5J8+5Nr1TgfLq/ZyUPi0emgZWzoHOYkSJKrBUx8XMT9bCKmKBV0O07s3/LAJHkuWWOBZgoQ3L3ALf9dvIqTuJhX2Dkr5V16C5aqX+a31y6UVpKbRdgyFeHgshDhourEazHtUU4T5hmZ0Tytz2TrOMHo8I21fDpQyS3KkC7SAQmJIzgwi8dNXrT/bFaU3RFQV6dP4ro2wpKJQFPsgwxf4vOnedPOdjQqTUHMaq1mEngtNC46EsdabrMYYS2mvxg6vsijlHGfv7LIkWnmcGyR5S9r3h44OkO0LaJQfSyPtUecBuFOhBu2bwFrJbxlo0t2tzAe/J2PMr9QdaLnFrNn9zMsGQYrRDcleO3+Ss8Gi6AdWP0XK1mkZl0A4SQyS3od/EOomyzAwu9ci/KMSu2vNzyUzNoAGgKF9DZU0sNaFujbx6agswGRVeTWyTNB40tnCHQHLTPuHYlYS3RToyUAbbbf+pB8nDsKpix3e0H+wWtdF/tyDCWwPejRofk/Ku9VcHqFfYo6d0tNIBSurcxrTy561QjPK4uKitybBAuyZU51iWmjECejoOCGscUMFRZhyaZ6cLmSJLIqz5EGYEokaBH1JairMH1r6FgGO1m3dt4bRrbj8Tax5zIgX/u8RbXyhECW3szZe4GpGid4QIet2UutBFtwmTHrUeTov/SxyqHD9n6LP/WVxv3f+PQWFvPCgHQdvA1um6459bf8rpnElbx5jROgE1DYe0G4mTRlNtYRJ12g+PP9BLeVPsCfdmz1i2L82hlRkfgbx+HloL6BwnJsuyVyubdWNpiFDIhligWqbC+UGjTSKFpQrJGOD2A5mzU0/rl7irX///1ntQpm6cjXcs19Yv0aPp15gQs1J1u91Zjb7j0aFppdj8dY6W0k3//b/8/TH7xlg6DM1KHwFXtr8KeEw9bmdknCPm8HrTPMXU6+RadVyK3/+nIen/NtQaDJ2G2w7S8xAS/xbLBOmtRONSIBeOUpJZpRPdbt91QUf4MUa/m/bh3lFJ3ebr+8DYZn3czguRVvcjLVks0j0tF/H5bf2xxyWcVnvgx8YW3p8a4ji0sBWOWKy+fQ70Nfik+FcmX8ro0c7gvkGhEEyCJl4PDlFmGvWpzPg/x+LJ4ewTI/8Awo5mN25mOPnYgprlEZzP2kP5igTHwNLKmk/cpUMyiUGXxCVD/jCGb+YdQdwhzUkay4enZc6d+m0SLNdDLmzi1tFU+s7ghabEJFM/uWfSdGZ0rOQkJegNkugnDVzx3jpGTppAcgmcXfVFg74MMRnWEy2dhCff5bUEzGMZceAM58+oNwNJdK4c5oo4NzKw38KB+vYZR5VPUhzijpSs8YAEhlQyRGeRLKb6h3dpZT10YhozuOwoMDzeOIqG+4CT/wt/50v2QwNG8eiXWismSjV3MKT+LPXvN/8a5LwuRY+tJnQP2YyC+3PmM9Iv3GoZYKX3zTQdCYRzujgkv+LTjnQw+k1R2YxWgcSi8Kqm+b+T+0Ju1w2Ywyo4U5DvURaVvqrxRIwCOwl39Sm/oFLGYUcdqr6SyzEY0Qjo7rgU89OCQFVv82kPMlFDnxth66lg/ss6Q802Y2sMO9zhkxxGjaMptOUnTMZzojX+IFHbYumEX4+tbYuEq3jzdgqHxvOAmQTXfj0GYMLFEjQMBnnwXrZBXZOBe7ELDsX6jCpkL+cKgG+Vk5IhhQyCDeyulGSkwNY8uN+DsXca6tb5WQuKs1t5gzRjNPzyFBsAcz+ICpQKBZmQfGg59p0cfnBybMRK8rLH3ACtTaMLif7u6sqAM+E9rkLlNvf6XMCShLp9k1OPNccR/dEwJIIcVvBJDKHYL7lIpubA6FZOUpd11iyzyTgEOHlY5Hfb8MONpcca+dm1QyojrX6r6dDrn9bYP8h3s8ft5gDLiUO4ZGWXiQPiIykgYQ63LanRaiz5rjvgYdJ2AEsrl0pIyvtBBx0T5aHgDhgCvONl6ddlFVMIOK1AuISNpfSYxft7Qnc27CZQFlZ1SEGhbpsX80YQfzLZTkyFNSB/6szolGB5AM17H4kssUqRY6/YA+Y5P3FobggFiszPGs8Qa2y1iND0qkIQZkN7HvKoAovf/ufXeKUASMYVLO2WJW85/jRxWBLtvrWll3/YhfU1HfIDIkwsDEwjLJFmeaA9QNsEhVN5OkjbFsH+NtGciyW1Py/QlkhiLhChjEScxeuVNEB6L0cJpbTWlQAKfJSykSRPfbiuYAHlQblbIgBm2ZQOPJG563aOKqWwmYApyYUqNWhBXn/gulGLSCVw78+0xTebDxZqPGY1GG5ETXMdRQmVFRa7gz9b9PBJJaCJENef3Aa4FU7uEr7kUC4cPe66RvROiCyPABjiFvh2LQOvOqjvX9kjL4QcYjfOlbElpjVVSVgZANYDiotSZXZbbbj5Fmh/ooWn61gdC3xjBGAbkQJqtAAAAA=="><strong style="font-size:24px">Lead to Project Intelligence</strong></div>',unsafe_allow_html=True)
     f=st.sidebar.file_uploader('Master Excel',type=['xlsx'])
@@ -314,7 +338,7 @@ def main():
             k=key(name); node(pretty(name),g,len(q['credit']),f'credit{i}',RED if k in LOST else GREEN if k=='approved' else BLUE,None if k in LOST else rule(name),kind=k)
     with e:
         node('Converted Projects',q['projects'],len(moved),'projects',GREEN)
-        for i,(name,g) in enumerate(groups(q['projects'],'leadStage',('netmetering','dispatch','dpr','installation','handover'))): node(pretty(name),g,len(q['projects']),f'project{i}',GREEN)
+        for i,(name,g) in enumerate(groups(q['projects'],'leadStage',('netmetering','dispatch','dpr','installation','handover'))): node(pretty(name),g,len(q['projects']),f'project{i}',GREEN,rule(name))
     node('Status Review',review,len(d),'review',GREY)
     st.caption('Percentages use the immediate parent. Values exclude missing prices. Moved to Credit retains the combined credit/project reporting definition.')
 if __name__=='__main__':main()
