@@ -193,12 +193,23 @@ def detail(d):
     st.dataframe(d[cols],hide_index=True,use_container_width=True)
     download(d[cols], 'dialog_download')
 
-def node(title,d,den,k,color=BLUE,actions=None):
+def node(title,d,den,k,color=BLUE,actions=None,solid=False,extra=None):
     import html
-    st.markdown(f'<div style="background:{BG.get(color,"#EAF3FC")};border:1px solid {color};border-radius:10px;padding:12px;text-align:center;color:#102B4E"><b>{html.escape(title)}</b><h3 style="margin:5px">{len(d):,} | {pct(len(d),den):.2f}%</h3>Project Value: {money(value(d))}<br>Priced / Total: {d["Project Value"].count()} / {len(d)}</div>',unsafe_allow_html=True)
-    if st.button('View records',key=k,use_container_width=True): detail(d)
-    if actions:
-        st.markdown('**Current:** '+actions[0]); st.markdown('**Next:** '+actions[1])
+    fg='white' if solid else color
+    bg=color if solid else BG.get(color,'#EAF3FC')
+    with st.container(key='node_'+k):
+        st.markdown(f'<div class="tree-heading" style="color:{fg};background:{bg}"><b>{html.escape(title)}</b><div class="tree-count">{len(d):,} | {pct(len(d),den):.2f}%</div><div>Project Value: {money(value(d))}</div><div>Priced / Total: {d["Project Value"].count()} / {len(d)}</div></div>',unsafe_allow_html=True)
+        if actions:
+            st.markdown('**Current:** '+actions[0]); st.markdown('**Next:** '+actions[1])
+        if extra: extra()
+        if st.button('View records',key=k,use_container_width=True): detail(d)
+    st.markdown(f'<style>.st-key-node_{k} {{background:{bg};border:1px solid {color};border-radius:7px;padding:10px;}} .st-key-node_{k} p {{font-size:13px;line-height:1.4;}}'+(f'.st-key-node_{k} p {{color:white;}}' if solid else '')+'</style>',unsafe_allow_html=True)
+
+def connector():
+    st.markdown('<div class="tree-connector"><svg viewBox="0 0 1000 34" preserveAspectRatio="none" width="100%" height="34"><path d="M500 0 V16 H250 V34 M500 16 H750 V34" fill="none" stroke="#94a3b8" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg></div>',unsafe_allow_html=True)
+
+def stem():
+    st.markdown('<div style="height:15px;width:50%;border-right:1px solid #94a3b8;margin-top:-8px;margin-bottom:-8px"></div>',unsafe_allow_html=True)
 
 def bank_table(d,k):
     if d.empty:return
@@ -209,17 +220,20 @@ def bank_table(d,k):
     if b!='All' and st.button('View lender records',key=k+'bankopen'):detail(d[d[BANK]==b])
 
 def stage_nodes(d,den,k):
-    for i,(s,g) in enumerate(groups(d,'leadSubStage')):
+    order=('paymentpending','documentspending','documentssubmitted','logindone','approved','rejected','closelost')
+    for i,(s,g) in enumerate(groups(d,'leadSubStage',order)):
         sk=key(s); terminal=sk in LOST; color=RED if terminal else GREEN if sk=='approved' else ORANGE if sk in PRE else BLUE
-        with st.container(border=True):
-            node(pretty(s),g,den,k+str(i),color,None if terminal else rule(s))
-            if terminal:
-                st.caption('See In-depth Insights for attempt and reason analysis.')
+        stem()
+        def extra():
+            if terminal: st.caption('See In-depth Insights →')
             elif sk not in PRE: bank_table(g,k+str(i))
-            if sk not in PRE:
-                for j,(sub,h) in enumerate(groups(g,'loanSubStage')):
-                    node(pretty(sub),h,len(g),k+str(i)+'sub'+str(j),color,None if terminal else rule(sub))
-                    if not terminal: bank_table(h,k+str(i)+'sub'+str(j))
+        node(pretty(s),g,den,k+str(i),color,None if terminal else rule(s),extra=extra)
+        if sk not in PRE:
+            for j,(sub,h) in enumerate(groups(g,'loanSubStage')):
+                kk=k+str(i)+'sub'+str(j)
+                with st.container(key='indent_'+kk):
+                    st.markdown(f'<style>.st-key-indent_{kk} {{margin-left:12px;border-left:2px solid #cbd5e1;padding-left:8px;}}</style>',unsafe_allow_html=True)
+                    node(pretty(sub),h,len(g),kk,color,None if terminal else rule(sub),extra=None if terminal else lambda:bank_table(h,kk))
 
 def insights(d,k):
     c,e=history(d)
@@ -247,6 +261,12 @@ def insights(d,k):
 
 def main():
     st.title('Rengy | Lead to Project Intelligence')
+    st.markdown("""<style>
+    .block-container {max-width: 2200px;padding: 2rem 2rem;}
+    .tree-heading {text-align:center;font-size:14px;line-height:1.5;padding:5px;}
+    .tree-count {font-size:20px;font-weight:700;margin:4px 0;}
+    .tree-connector {height:34px;margin:-8px 0;}
+    </style>""",unsafe_allow_html=True)
     f=st.sidebar.file_uploader('Master Excel',type=['xlsx'])
     if not f:st.info('Upload Rengy_Master_Data.xlsx to begin.');return
     sheets=pd.ExcelFile(f).sheet_names
@@ -256,30 +276,43 @@ def main():
         opts=sorted(d[col].unique()); selected=st.sidebar.multiselect(col,opts,key=col)
         if selected:d=d[d[col].isin(selected)]
     q=split(d); early=pd.concat([q['details'],q['survey'],q['pricing']]); near=q['pre']; moved=pd.concat([q['credit'],q['projects']]); review=pd.concat([q['other'],q['unknown']]); notm=pd.concat([early,near])
-    node('Total Leads',d,len(d),'root',BLUE)
-    a,b=st.columns(2)
-    with a:node('Not Moved to Credit',notm,len(d),'notm',ORANGE)
-    with b:node('Moved to Credit',moved,len(d),'moved',BLUE)
-    a,b,c,e,i=st.columns([1,1,1.2,1,1.4])
-    with a:
-        node('Not Even Close to Credit',early,len(notm),'early',ORANGE)
-        node('Lead Details',pd.concat([q['details'],q['survey']]),len(early),'details',ORANGE,rule('leaddetails'))
-        node('Pricing & Quotation',q['pricing'],len(early),'pricing',ORANGE)
-        for j,(s,g) in enumerate(groups(q['pricing'],'leadSubStage',('sitesurveycompleted','initialdesignrequested','quotationexpired'))):
-            with st.container(border=True):
-                node(pretty(s),g,len(q['pricing']),'price'+str(j),RED if key(s)=='quotationexpired' else ORANGE,None if key(s)=='sitesurveycompleted' else rule(s))
-                if key(s)=='sitesurveycompleted':
-                    priced=g['Project Value'].notna(); st.write(f'Pricing available: {priced.sum()}'); st.write(f'Pricing not recorded: {(~priced).sum()}'); st.caption('Dynamic pricing checked and left cannot be confirmed from missing value alone.'); st.write('Next: '+rule(s)[1])
+    st.caption(f'Leads requiring conversion action: {q["actionable"]:,} | Rejected / Lost: {len(q["lost"]):,} | Projects: {len(q["projects"]):,} | Status Review: {len(review):,}')
+    tree, insight_col=st.columns([4.5,1.6],gap='medium')
+    with tree:
+        _,root,_=st.columns([1,1.5,1])
+        with root: node('Total Leads',d,len(d),'root',NAVY,solid=True)
+        connector()
+        left,right=st.columns(2)
+        with left:
+            node('Not Moved to Credit',notm,len(d),'notm',ORANGE,solid=True)
+            connector()
+        with right:
+            node('Moved to Credit',moved,len(d),'moved',BLUE,solid=True)
+            connector()
+        a,b,c,e=st.columns(4,gap='small')
+        with a:
+            node('Not Even Close to Credit',early,len(notm),'early',ORANGE)
+            stem(); node('Lead Details',pd.concat([q['details'],q['survey']]),len(early),'details',ORANGE,rule('leaddetails'))
+            stem(); node('Pricing & Quotation',q['pricing'],len(early),'pricing',ORANGE)
+            for j,(s,g) in enumerate(groups(q['pricing'],'leadSubStage',('sitesurveycompleted','initialdesignrequested','quotationexpired'))):
+                def pricing_extra():
+                    priced=g['Project Value'].notna()
+                    st.markdown(f'**Current:** Pricing available: {priced.sum():,}  \nPricing not recorded: {(~priced).sum():,}')
+                    st.caption('Missing pricing does not confirm that dynamic pricing was checked.')
+                    st.markdown('**Next:** '+rule(s)[1])
+                stem(); node(pretty(s),g,len(q['pricing']),'price'+str(j),RED if key(s)=='quotationexpired' else ORANGE,None if key(s)=='sitesurveycompleted' else rule(s),extra=pricing_extra if key(s)=='sitesurveycompleted' else None)
                 if key(s)=='initialdesignrequested':
-                    for z,(name,h) in enumerate(groups(g,'_design_status')):node(name,h,len(g),f'design{j}_{z}',RED if key(name)=='rejected' else BLUE)
-    with b:
-        node('Near to Credit',near,len(notm),'near',ORANGE);stage_nodes(near,len(near),'pre')
-    with c:
-        node('Credit Not Converted',q['credit'],len(moved),'credit');stage_nodes(q['credit'],len(q['credit']),'creditstage')
-    with e:
-        node('Converted Projects',q['projects'],len(moved),'projects',GREEN)
-        for j,(s,g) in enumerate(groups(q['projects'],'leadStage')):node(pretty(s),g,len(q['projects']),'project'+str(j),GREEN)
-    with i:
+                    for z,(name,h) in enumerate(groups(g,'_design_status')):node(name,h,len(g),f'design{j}_{z}',RED if key(name)=='rejected' else ORANGE if key(name)=='expired' else BLUE)
+        with b:
+            node('Near to Credit',near,len(notm),'near',ORANGE);stage_nodes(near,len(near),'pre')
+        with c:
+            node('Credit Cases / Not Converted',q['credit'],len(moved),'credit');stage_nodes(q['credit'],len(q['credit']),'creditstage')
+        with e:
+            node('Converted Projects',q['projects'],len(moved),'projects',GREEN)
+            project_actions={'netmetering':('Net metering is pending.','Complete pending net metering requirements.'),'dispatch':('Dispatch is pending.','Confirm dispatch and delivery.'),'dpr':('DPR is pending.','Complete pending DPR requirements.'),'installation':('Installation is pending.','Confirm installation and testing.'),'handover':('Project handover stage.','Confirm handover and closure.')}
+            for j,(s,g) in enumerate(groups(q['projects'],'leadStage',('netmetering','dispatch','dpr','installation','handover'))):
+                stem();node(pretty(s),g,len(q['projects']),'project'+str(j),GREEN,project_actions.get(key(s)))
+    with insight_col:
         st.subheader('In-depth Insights'); t1,t2=st.tabs(['Rejected','Close Lost'])
         with t1:insights(q['credit'][q['credit']._sub=='rejected'],'reject')
         with t2:insights(q['credit'][q['credit']._sub=='closelost'],'lost')
