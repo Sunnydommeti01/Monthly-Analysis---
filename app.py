@@ -267,9 +267,9 @@ LIGHT_TABLE = r"""<!doctype html><html><head><meta charset="utf-8"><style>
 *{box-sizing:border-box}body{margin:0;font:13px Arial,sans-serif;color:#102b4e}button,input,select{font:inherit;color:inherit}button{cursor:pointer;background:white;border:1px solid #cbd5e1;border-radius:4px;padding:5px 9px}button:hover{background:#eaf3fc}.wrap{height:calc(__HEIGHT__px - 34px);overflow:auto;border:1px solid #dce4ee;border-radius:7px}table{border-collapse:separate;border-spacing:0;width:100%;white-space:nowrap}th,td{text-align:center;padding:7px 9px;border-bottom:1px solid #e2e8f0}th{position:sticky;top:0;background:#edf3f9;z-index:1;font-weight:600}th button{padding:1px 5px;margin-left:6px}tr:nth-child(even){background:#f8fafc}tfoot td{background:#eaf3fc;font-weight:bold;position:sticky;bottom:0}.bar{display:flex;align-items:center;gap:7px;height:34px}.bar span{margin-right:auto}.menu{position:fixed;z-index:5;background:white;border:1px solid #b8c7d6;border-radius:7px;box-shadow:0 5px 20px #102b4e30;width:265px;padding:9px;max-height:calc(100vh - 8px);overflow:auto}.menu>*{margin-bottom:5px}.menu>button,.menu>input,.menu>select{display:block;width:100%;text-align:left}.list{max-height:135px;overflow:auto;border:1px solid #dce4ee;padding:4px}.list label{display:flex;gap:6px;align-items:center;padding:3px;overflow-wrap:anywhere}.foot{display:flex;justify-content:flex-end;gap:6px}.primary{background:#1565c0;color:white}.active{color:#1565c0;background:#dbeafe}input,select{padding:5px;border:1px solid #cbd5e1;border-radius:4px;min-width:0}
 </style></head><body><div class="wrap"><table><thead></thead><tbody></tbody><tfoot></tfoot></table></div><div class="bar"><span id="count"></span><button id="prev">‹</button><button id="next">›</button><select id="size"><option>25</option><option selected>50</option><option>100</option></select><button id="csv">CSV ↓</button></div><script>
 const D=__PAYLOAD__, filters=new Map(), unique=new Map();let page=0, size=50, sort=null, menu=null, shown=[];const $=s=>document.querySelector(s), el=(t,p,txt)=>{let e=document.createElement(t);if(txt!==undefined)e.textContent=txt;if(p)p.append(e);return e}, btn=(p,t,f)=>{let b=el('button',p,t);b.onclick=f;return b};const key=v=>v===null||v===''?'(Blanks)':String(v);const fmt=(v,i)=>v==null?'—':D.numeric[i]&&/value|pricing/i.test(D.cols[i])?Number(v).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}):String(v);const cmp=(a,b,i)=>D.numeric[i]&&a!=null&&b!=null?Number(a)-Number(b):key(a).localeCompare(key(b),undefined,{numeric:true});
-function passes(v,f,i){if(f.set&&!f.set.has(key(v)))return false;if(!f.op)return true;if(v==null||v==='')return false;let a=D.numeric[i]?Number(v):String(v).toLowerCase(),b=D.numeric[i]?Number(f.arg):f.arg.toLowerCase();switch(f.op){case'eq':return a===b;case'ne':return a!==b;case'gt':return a>b;case'lt':return a<b;case'ge':return a>=b;case'le':return a<=b;case'contains':return a.includes(b);case'starts':return a.startsWith(b);case'ends':return a.endsWith(b);default:return true}}
+function passes(v,f,i){if(f.set&&!f.set.has(key(v)))return false;if(!f.op)return true;if(v==null||v==='')return false;let a=D.numeric[i]?Number(v):String(v).toLowerCase(),b=D.numeric[i]?Number(f.arg):f.arg.toLowerCase();switch(f.op){case'eq':return a===b;case'ne':return a!==b;case'gt':return a>b;case'lt':return a<b;case'ge':return a>=b;case'le':return a<=b;case'contains':return a.includes(b);case'notcontains':return !a.includes(b);case'starts':return a.startsWith(b);case'ends':return a.endsWith(b);default:return true}}
 function render(){shown=D.rows.filter(r=>[...filters].every(([i,f])=>passes(r[i],f,i)));if(sort)shown.sort((a,b)=>sort.dir*cmp(a[sort.i],b[sort.i],sort.i));page=Math.min(page,Math.max(0,Math.ceil(shown.length/size)-1));let h=$('thead');h.replaceChildren();let tr=el('tr',h);D.cols.forEach((c,i)=>{let th=el('th',tr,c);let b=btn(th,filters.has(i)?'▼':'▾',()=>open(i,b));b.className=filters.has(i)?'active':'';b.title='Filter '+c});let body=$('tbody');body.replaceChildren();for(let r of shown.slice(page*size,(page+1)*size)){let tr=el('tr',body);r.forEach((v,i)=>el('td',tr,fmt(v,i)))}let foot=$('tfoot');foot.replaceChildren();if(D.total){let tr=el('tr',foot);D.cols.forEach((c,i)=>el('td',tr,i===0?'Total':fmt(shown.some(r=>r[i]!=null)?shown.reduce((a,r)=>a+(Number(r[i])||0),0):null,i)))}$('#count').textContent=`${shown.length.toLocaleString('en-IN')} / ${D.rows.length.toLocaleString('en-IN')} rows`;$('#prev').disabled=page===0;$('#next').disabled=(page+1)*size>=shown.length}
-function close(){if(menu)menu.remove();menu=null}function open(i,anchor){close();let m=menu=el('div',document.body);m.className='menu';let rect=anchor.getBoundingClientRect();m.style.left=Math.max(0,Math.min(rect.left,innerWidth-270))+'px';m.style.top='3px';btn(m,'↑ Sort ascending',()=>{sort={i,dir:1};close();render()});btn(m,'↓ Sort descending',()=>{sort={i,dir:-1};close();render()});btn(m,'Clear filter from '+D.cols[i],()=>{filters.delete(i);page=0;close();render()});let f=filters.get(i)||{}, all=unique.get(i);if(!all){all=[...new Set(D.rows.map(r=>key(r[i])))].sort((a,b)=>cmp(a,b,i));unique.set(i,all)}let draft=new Set(f.set||all);let op=el('select',m);for(let [v,t] of [['','No condition'],['eq','Equals'],['ne','Does not equal'],...(D.numeric[i]?[['gt','Greater than'],['ge','Greater or equal'],['lt','Less than'],['le','Less or equal']]:[['contains','Contains'],['starts','Begins with'],['ends','Ends with']])]){let o=el('option',op,t);o.value=v}op.value=f.op||'';let arg=el('input',m);arg.placeholder='Filter value';arg.value=f.arg||'';arg.style.display=op.value?'block':'none';op.onchange=()=>arg.style.display=op.value?'block':'none';let q=el('input',m);q.placeholder='Search';let list=el('div',m);list.className='list';let visible=[];function draw(){visible=all.filter(v=>v.toLowerCase().includes(q.value.toLowerCase()));list.replaceChildren();let label=el('label',list),master=el('input',label);master.type='checkbox';el('span',label,'(Select All)');let sync=()=>{master.checked=visible.length>0&&visible.every(v=>draft.has(v));master.indeterminate=!master.checked&&visible.some(v=>draft.has(v))};master.onchange=()=>{for(let v of visible)master.checked?draft.add(v):draft.delete(v);draw()};let batch=visible.slice(0,250);for(let v of batch){let l=el('label',list),b=el('input',l);b.type='checkbox';b.checked=draft.has(v);b.onchange=()=>{b.checked?draft.add(v):draft.delete(v);sync()};el('span',l,v)}if(visible.length>250)el('div',list,'First 250 values shown. Search to find more. Select All applies to all matches.');sync()}q.oninput=draw;draw();let foot=el('div',m);foot.className='foot';btn(foot,'OK',()=>{if(op.value&&(!arg.value.trim()||(D.numeric[i]&&!Number.isFinite(Number(arg.value)))))return;if(draft.size===all.length&&!op.value)filters.delete(i);else filters.set(i,{set:draft.size===all.length?null:draft,op:op.value,arg:arg.value});page=0;close();render()}).className='primary';btn(foot,'Cancel',close);q.focus()}
+function close(){if(menu)menu.remove();menu=null}function open(i,anchor){close();let m=menu=el('div',document.body);m.className='menu';let rect=anchor.getBoundingClientRect();m.style.left=Math.max(0,Math.min(rect.left,innerWidth-270))+'px';m.style.top='3px';btn(m,'↑ Sort ascending',()=>{sort={i,dir:1};close();render()});btn(m,'↓ Sort descending',()=>{sort={i,dir:-1};close();render()});btn(m,'Clear filter from '+D.cols[i],()=>{filters.delete(i);page=0;close();render()});let f=filters.get(i)||{}, all=unique.get(i);if(!all){all=[...new Set(D.rows.map(r=>key(r[i])))].sort((a,b)=>cmp(a,b,i));unique.set(i,all)}let draft=new Set(f.set||all);let op=el('select',m);for(let [v,t] of [['','No condition'],['eq','Equals'],['ne','Does not equal'],...(D.numeric[i]?[['gt','Greater than'],['ge','Greater or equal'],['lt','Less than'],['le','Less or equal']]:[['contains','Contains'],['notcontains','Does not contain'],['starts','Begins with'],['ends','Ends with']])]){let o=el('option',op,t);o.value=v}op.value=f.op||'';let arg=el('input',m);arg.placeholder='Filter value';arg.value=f.arg||'';arg.style.display=op.value?'block':'none';op.onchange=()=>arg.style.display=op.value?'block':'none';let q=el('input',m);q.placeholder='Search';let list=el('div',m);list.className='list';let visible=[];function draw(){visible=all.filter(v=>v.toLowerCase().includes(q.value.toLowerCase()));list.replaceChildren();let label=el('label',list),master=el('input',label);master.type='checkbox';el('span',label,'(Select All)');let sync=()=>{master.checked=visible.length>0&&visible.every(v=>draft.has(v));master.indeterminate=!master.checked&&visible.some(v=>draft.has(v))};master.onchange=()=>{for(let v of visible)master.checked?draft.add(v):draft.delete(v);draw()};let batch=visible.slice(0,250);for(let v of batch){let l=el('label',list),b=el('input',l);b.type='checkbox';b.checked=draft.has(v);b.onchange=()=>{b.checked?draft.add(v):draft.delete(v);sync()};el('span',l,v)}if(visible.length>250)el('div',list,'First 250 values shown. Search to find more. Select All applies to all matches.');sync()}q.oninput=draw;draw();let foot=el('div',m);foot.className='foot';btn(foot,'OK',()=>{if(op.value&&(!arg.value.trim()||(D.numeric[i]&&!Number.isFinite(Number(arg.value)))))return;if(draft.size===all.length&&!op.value)filters.delete(i);else filters.set(i,{set:draft.size===all.length?null:draft,op:op.value,arg:arg.value});page=0;close();render()}).className='primary';btn(foot,'Cancel',close);q.focus()}
 $('#prev').onclick=()=>{page--;render()};$('#next').onclick=()=>{page++;render()};$('#size').onchange=e=>{size=Number(e.target.value);page=0;render()};$('#csv').onclick=()=>{let quote=v=>'"'+String(v??'').replace(/^[=+@-]/,m=>"'"+m).replaceAll('"','""')+'"';let csv=[D.cols,...shown].map(r=>r.map(quote).join(',')).join('\r\n');let u=URL.createObjectURL(new Blob(['\ufeff',csv],{type:'text/csv'}));let a=el('a',document.body);a.href=u;a.download='filtered_records.csv';a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000)};document.addEventListener('keydown',e=>{if(e.key==='Escape')close()});render();
 </script></body></html>"""
 
@@ -477,11 +477,36 @@ def vendor_matrix(d, universe, months):
         mg={m:t for m,t in h.groupby('_month',sort=False)}
         for m in months:
             t=mg.get(m,h.iloc[:0]); l=len(t); z=int(t._stage.isin(PROJECT).sum()); rate=f'{pct(z,l):.1f}%' if l else 'N/A'
-            row[m]=f'{l} / {z}\n{rate}'
+            row[m]=f'{l}/{z}\n{rate}'
         row.update({'Total Leads':n,'Total Projects':j,'Conversion %':round(pct(j,n),2) if n else None,'Project Value':value(h) if n else 0.,'Converted Value':value(p) if j else 0.,'Pending Value':value(q) if len(q) else 0.,'Missing Price':int(h['Project Value'].isna().sum())})
         rows.append(row)
     cols=[VENDOR,REG,'Activity',*months,'Total Leads','Total Projects','Conversion %','Project Value','Converted Value','Pending Value','Missing Price']
     return pd.DataFrame(rows,columns=cols).sort_values(['Total Projects','Total Leads',VENDOR],ascending=[False,False,True]).reset_index(drop=True)
+
+def vendor_filtered_table(df, month_cols):
+    import json
+    from streamlit.components.v1 import html
+    cols=list(df.columns)
+    weights={VENDOR:2.4,REG:1.5,'Activity':1.15,'Total Leads':.8,'Total Projects':.8,'Conversion %':.95,'Project Value':1.65,'Converted Value':1.65,'Pending Value':1.65,'Missing Price':.8}
+    w=[weights.get(c,.85) for c in cols]
+    payload={'cols':cols,'rows':json.loads(df.to_json(orient='values',date_format='iso')),'numeric':[bool(pd.api.types.is_numeric_dtype(df[c])) for c in cols],'total':None,'months':[c in month_cols for c in cols],'widths':[100*x/sum(w) for x in w]}
+    encoded=json.dumps(payload,ensure_ascii=True).replace('<','\\u003c')
+    template=LIGHT_TABLE.replace('<table><thead>', '<table><colgroup></colgroup><thead>')
+    template=template.replace('</style>', VENDOR_TABLE_CSS+'</style>',1)
+    template=template.replace('function render(){', VENDOR_TABLE_JS+'\nfunction render(){',1)
+    template=template.replace("let th=el('th',tr,c);", "let th=el('th',tr);el('span',th,c);")
+    template=template.replace("r.forEach((v,i)=>el('td',tr,fmt(v,i)))", "r.forEach((v,i)=>vendorCell(tr,v,i))")
+    template=template.replace('size=50','size=25',1).replace('<option>25</option><option selected>50</option>','<option selected>25</option><option>50</option>')
+    template=template.replace("a.download='filtered_records.csv'", "a.download='Vendor_Performance.csv'")
+    html(template.replace('__HEIGHT__','720').replace('__PAYLOAD__',encoded),height=728,scrolling=False)
+
+VENDOR_TABLE_CSS = r"""
+.wrap{overflow-x:hidden;container-type:inline-size}table{table-layout:fixed;width:100%;white-space:normal;font-size:clamp(8px,.85cqw,12px)}th,td{padding:6px 2px;overflow-wrap:anywhere;vertical-align:middle;border-right:1px solid #e2e8f0;line-height:1.35}th{background:#102b4e;color:white}th span{display:block}th button{margin:3px 0 0;padding:0 5px;color:#102b4e;font-size:10px}td strong,td span{display:block}tr:hover td{background:#eaf3fc}.menu{font-size:13px}
+"""
+VENDOR_TABLE_JS = r"""
+D.widths.forEach(w=>{let c=el('col',$('colgroup'));c.style.width=w+'%'});
+function vendorCell(tr,v,i){let td=el('td',tr);if(D.months[i]&&v!=null){let [pair,rate]=String(v).split('\n');el('strong',td,pair);let p=el('span',td,rate||'N/A');let n=parseFloat(rate);p.style.color=Number.isNaN(n)?'#64748b':n>=50?'#198754':n===0?'#b91c1c':'#d97706'}else if(D.cols[i]==='Conversion %'&&v!=null){td.textContent=Number(v).toFixed(2)+'%'}else{td.textContent=fmt(v,i)}}
+"""
 
 @st.fragment
 def vendor_section(d, universe, months):
@@ -502,10 +527,11 @@ def vendor_section(d, universe, months):
     a,b,c=st.columns([2,2,2]);
     with a: category=st.selectbox('Vendor activity',['All vendors',*VENDOR_CATEGORIES],key='vendor_activity')
     with b: query=st.text_input('Search vendor or region',key='vendor_search')
-    with c: sort=st.selectbox('Rank by',['Total Projects','Total Leads','Project Value','Converted Value','Pending Value','Conversion %'],key='vendor_rank')
+    with c: sort=st.selectbox('Filter',['Projects & Leads','Projects','Leads'],key='vendor_order_v6')
     v=t if category=='All vendors' else t[t.Activity.eq(category)]
     if query: v=v[v[VENDOR].str.contains(query,case=False,regex=False)|v[REG].str.contains(query,case=False,regex=False)]
-    v=v.sort_values(sort,ascending=False,na_position='last')
+    order={'Projects & Leads':['Total Projects','Total Leads'], 'Projects':['Total Projects'], 'Leads':['Total Leads']}[sort]
+    v=v.sort_values(order+[VENDOR],ascending=[False]*len(order)+[True],na_position='last')
     n=int(v['Total Leads'].sum()); p=int(v['Total Projects'].sum())
     metrics=st.columns(6)
     for c,label,val in zip(metrics,['Vendors','Leads','Projects','Conversion','Total value','Pending value'],[f'{len(v):,}',f'{n:,}',f'{p:,}',f'{pct(p,n):.2f}%' if n else 'N/A',money(v['Project Value'].sum(min_count=1)),money(v['Pending Value'].sum(min_count=1))]): c.metric(label,val)
@@ -513,25 +539,15 @@ def vendor_section(d, universe, months):
     st.caption('Each month: Leads / Projects and conversion %. Select Single Project to see vendors with exactly one project. Pending value includes all unconverted leads with known prices.')
     labels={m:pd.to_datetime(m,format='%Y-%m').strftime('%b %y') for m in months if re.fullmatch(r'\d{4}-\d{2}',m)}
     display=v.rename(columns=labels)
-    # Native grid: no additional AG Grid or HTML iframe overhead for this module.
-    config={c:st.column_config.NumberColumn(c,format='%.2f') for c in ['Project Value','Converted Value','Pending Value','Conversion %']}
-    st.dataframe(display,hide_index=True,height=440,use_container_width=True,column_config=config)
-    totals={VENDOR:'Total',REG:'', 'Activity':''}
-    for m in months:
-        pairs=v[m].str.split('\n').str[0].str.split(' / ',expand=True) if len(v) else None
-        l=int(pairs[0].astype(int).sum()) if pairs is not None else 0; j=int(pairs[1].astype(int).sum()) if pairs is not None else 0
-        totals[labels.get(m,m)]=f'{l} / {j}\n{pct(j,l):.1f}%' if l else '0 / 0\nN/A'
-    totals.update({'Total Leads':n,'Total Projects':p,'Conversion %':round(pct(p,n),2) if n else None})
-    for col in ['Project Value','Converted Value','Pending Value','Missing Price']: totals[col]=v[col].sum(min_count=1)
-    st.dataframe(pd.DataFrame([totals],columns=display.columns),hide_index=True,use_container_width=True,column_config=config)
-    st.download_button('Download vendor matrix CSV',pd.concat([display,pd.DataFrame([totals],columns=display.columns)],ignore_index=True).to_csv(index=False).encode('utf-8-sig'),'Vendor_Performance.csv',key='vendor_matrix_csv')
+    vendor_filtered_table(display, set(labels.get(m,m) for m in months))
+    st.caption('Column filters and CSV export operate on all matching vendor rows in the browser. KPI cards above follow the data exploration controls, not the table-header filters.')
     st.caption('Vendor identity uses case-insensitive names with normalized spaces; similar spellings are not merged. Multi-region vendors are counted once. Missing prices are not treated as zero.')
 
 
 def main():
     import uuid
     if "cache_token" not in st.session_state: st.session_state["cache_token"] = uuid.uuid4().hex
-    st.sidebar.caption("Build: VENDOR-INTELLIGENCE-05")
+    st.sidebar.caption("Build: VENDOR-FILTERS-07")
     st.markdown("""<style>
     .block-container {max-width:100%;padding:2rem 1.25rem 1rem;}
     .tree-heading {text-align:center;font-size:15px;line-height:1.4;}
