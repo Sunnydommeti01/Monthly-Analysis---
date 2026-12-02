@@ -296,6 +296,58 @@ def insights(d,k):
     reason=st.selectbox('Reason category',t.Tags.tolist(),key=k+'reason')
     with st.expander('Matching lead records'): records(d[d.leadCode.isin(z.loc[z.Tags==reason,'leadCode'])],k+'reasonopen')
 
+def monthly_business(d):
+    rows = []
+    for month, g in d.groupby('_month', sort=True):
+        p = g[g['_stage'].isin(PROJECT)]
+        u = g[~g['_stage'].isin(PROJECT)]
+        rows.append({'Month': month, 'Leads': len(g), 'Projects': len(p),
+                     'Conversion %': pct(len(p), len(g)), 'Project Value': value(g),
+                     'Converted Value': value(p) if len(p) else 0.0,
+                     'Unconverted Value': value(u) if len(u) else 0.0,
+                     'Missing Price': int(g['Project Value'].isna().sum())})
+    return pd.DataFrame(rows)
+
+
+def monthly_section(d):
+    import altair as alt
+    st.divider()
+    st.subheader('Monthly Business Performance')
+    m = monthly_business(d)
+    if m.empty:
+        st.info('No leads match the selected filters.')
+        return
+    cols = ['Month', 'Leads', 'Projects', 'Project Value', 'Converted Value', 'Pending Value']
+    table = m.rename(columns={'Unconverted Value': 'Pending Value'})[cols].copy()
+    total = {'Month': 'Total', 'Leads': int(table.Leads.sum()), 'Projects': int(table.Projects.sum())}
+    for c in cols[3:]:
+        total[c] = table[c].sum(min_count=1)
+    table = pd.concat([table, pd.DataFrame([total])], ignore_index=True)
+    def highlight(row):
+        return ['font-weight: bold; background-color: #EAF3FC; color: #102B4E' if row['Month'] == 'Total' else '' for _ in row]
+    left, right = st.columns([3, 7], gap='medium')
+    panel_height = max(340, 35 * (len(table) + 1) + 10)
+    with left:
+        st.markdown('**Monthly summary**')
+        st.dataframe(table.style.apply(highlight, axis=1).format({c: '{:,.2f}' for c in cols[3:]}, na_rep='—'),
+                     hide_index=True, use_container_width=True, height=panel_height)
+    with right:
+        st.markdown('**Leads, Projects & Conversion — Month-wise**')
+        order = m.Month.tolist()
+        counts = m.melt(id_vars='Month', value_vars=['Leads','Projects'], var_name='Metric', value_name='Count')
+        x = alt.X('Month:N', sort=order, title=None, axis=alt.Axis(labelAngle=0))
+        color = alt.Color('Metric:N', scale=alt.Scale(domain=['Leads','Projects','Conversion %'], range=[BLUE,GREEN,ORANGE]), legend=alt.Legend(title=None, orient='top'))
+        base = alt.Chart(counts).encode(x=x, y=alt.Y('Count:Q', title='Number of leads / projects', scale=alt.Scale(domain=[0, max(1, float(counts.Count.max())*1.25)])), color=color, tooltip=['Month','Metric','Count'])
+        count_layer = base.mark_line(strokeWidth=2.5, point=alt.OverlayMarkDef(filled=True,size=65)) + base.mark_text(dy=-12, fontSize=11, fontWeight='bold').encode(text=alt.Text('Count:Q', format=',.0f'))
+        conv = m.assign(Metric='Conversion %', Rate=m['Conversion %']/100)
+        cbase = alt.Chart(conv).encode(x=x, y=alt.Y('Rate:Q', title='Conversion %', scale=alt.Scale(domain=[0,1.12]), axis=alt.Axis(orient='right',format='.0%',values=[0,.25,.5,.75,1],grid=False)), color=color, tooltip=['Month',alt.Tooltip('Rate:Q',format='.2%',title='Conversion')])
+        conversion_layer = cbase.mark_line(strokeDash=[3,5], strokeWidth=2.5, point=alt.OverlayMarkDef(filled=True,size=60,shape='diamond')) + cbase.mark_text(dy=14,fontSize=11,fontWeight='bold').encode(text=alt.Text('Rate:Q',format='.2%'))
+        chart = alt.layer(count_layer, conversion_layer).resolve_scale(y='independent').properties(height=max(220,panel_height-70)).configure_view(stroke=None).configure_axis(gridColor='#E2E8F0')
+        st.altair_chart(chart, use_container_width=True)
+    st.download_button('Download monthly summary', table.to_csv(index=False).encode('utf-8'), 'Monthly_Business_Performance.csv', 'text/csv', key='monthly_download')
+    st.caption('Values in INR; pending value includes all unconverted leads with known prices. Months represent lead creation cohorts and current project status.')
+
+
 def main():
     st.markdown("""<style>
     .block-container {max-width:1600px;padding:2.5rem 1.25rem 1rem;}
@@ -313,7 +365,6 @@ def main():
     for col in ['_month',REG,'Vendor / CP','Owner Name']:
         opts=sorted(d[col].unique()); selected=st.sidebar.multiselect(col,opts,key=col)
         if selected:d=d[d[col].isin(selected)]
-    st.caption('Select any coloured card to open its explanation, then View detailed lead records. Rejected and Close Lost include in-depth insights.')
     q=split(d); early=pd.concat([q['details'],q['survey'],q['pricing']]); near=q['pre']; moved=pd.concat([q['credit'],q['projects']]); review=pd.concat([q['other'],q['unknown']]); notm=pd.concat([early,near])
     _,root,_=st.columns([1,1.4,1]);
     with root: node('Total Leads',d,len(d),'root',NAVY,solid=True)
@@ -344,4 +395,5 @@ def main():
         for i,(name,g) in enumerate(groups(q['projects'],'leadStage',('netmetering','dispatch','dpr','installation','handover'))): node(pretty(name),g,len(q['projects']),f'project{i}',GREEN,rule(name))
     node('Status Review',review,len(d),'review',GREY)
     st.caption('Percentages use the immediate parent. Values exclude missing prices. Moved to Credit retains the combined credit/project reporting definition.')
+    monthly_section(d)
 if __name__=='__main__':main()
