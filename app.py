@@ -351,7 +351,7 @@ def monthly_section(d):
         .monthly-table th:first-child,.monthly-table td:first-child {{text-align:left; padding-left:9px;}}
         .monthly-table tbody tr:nth-child(even) {{background:#F8FAFC;}}
         .monthly-table .monthly-total {{background:#EAF3FC!important; font-weight:750;}}
-        </style>{{html}}""", unsafe_allow_html=True)
+        </style>{html}""", unsafe_allow_html=True)
     with right:
         st.markdown('**Leads, Projects & Conversion — Month-wise**')
         plot = m.assign(Label=m.Month.map(month_label), Rate=m['Conversion %']/100)
@@ -360,18 +360,18 @@ def monthly_section(d):
         x = alt.X('Label:N', sort=order, title=None, axis=alt.Axis(labelAngle=0, labelPadding=10))
         ymax = max(1, float(counts.Count.max())*1.22)
         color = alt.Color('Metric:N', scale=alt.Scale(domain=['Leads','Projects','Conversion %'], range=[BLUE,GREEN,ORANGE]), legend=alt.Legend(title=None, orient='top', symbolType='stroke'))
-        base = alt.Chart(counts).encode(x=x, y=alt.Y('Count:Q', title='Leads / Projects', scale=alt.Scale(domain=[0,ymax], nice=False), axis=alt.Axis(tickCount=5)), color=color, tooltip=['Month','Metric','Count'])
+        base = alt.Chart(counts).encode(x=x, y=alt.Y('Count:Q', title='Leads / Projects', scale=alt.Scale(domain=[-ymax*.10,ymax], nice=False), axis=alt.Axis(values=[v for v in range(0, int(ymax)+1, max(1, int(ymax/4)))])), color=color, tooltip=['Month','Metric','Count'])
         lines = base.mark_line(strokeWidth=2.6, point=alt.OverlayMarkDef(filled=True,size=55))
-        lead_labels = base.transform_filter(alt.datum.Metric=='Leads').mark_text(dy=-13, dx=-7, fontSize=11,fontWeight='bold').encode(text=alt.Text('Count:Q',format=',.0f'))
-        project_labels = base.transform_filter(alt.datum.Metric=='Projects').mark_text(dy=-13, dx=8,fontSize=11,fontWeight='bold').encode(text=alt.Text('Count:Q',format=',.0f'))
+        lead_labels = base.transform_filter(alt.datum.Metric=='Leads').mark_text(dy=-13, dx=-9, fontSize=11,fontWeight='bold').encode(text=alt.Text('Count:Q',format=',.0f'))
+        project_labels = base.transform_filter(alt.datum.Metric=='Projects').mark_text(dy=15, dx=0,fontSize=11,fontWeight='bold').encode(text=alt.Text('Count:Q',format=',.0f'))
         count_layer = alt.layer(lines,lead_labels,project_labels)
         conv = plot.assign(Metric='Conversion %')
         # Keep the percentage scale fixed; put its labels on the opposite side of count labels.
-        cbase = alt.Chart(conv).encode(x=x, y=alt.Y('Rate:Q',title='Conversion %',scale=alt.Scale(domain=[0,1],nice=False),axis=alt.Axis(orient='right',format='.0%',values=[0,.25,.5,.75,1],grid=False)),color=color,tooltip=['Month',alt.Tooltip('Rate:Q',format='.2%',title='Conversion')])
+        cbase = alt.Chart(conv).encode(x=x, y=alt.Y('Rate:Q',title='Conversion %',scale=alt.Scale(domain=[-.1,1],nice=False),axis=alt.Axis(orient='right',format='.0%',values=[0,.25,.5,.75,1],grid=False)),color=color,tooltip=['Month',alt.Tooltip('Rate:Q',format='.2%',title='Conversion')])
         cline = cbase.mark_line(strokeDash=[3,5],strokeWidth=2.4,point=alt.OverlayMarkDef(filled=True,size=55,shape='diamond'))
         # A white halo keeps labels legible when the series cross.
-        clabel = cbase.mark_text(dy=15,fontSize=11,fontWeight='bold').encode(text=alt.Text('Rate:Q',format='.2%'))
-        halo = cbase.mark_text(dy=15,fontSize=11,fontWeight='bold',stroke='white',strokeWidth=3).encode(text=alt.Text('Rate:Q',format='.2%'))
+        clabel = cbase.mark_text(dy=-15,dx=9,fontSize=11,fontWeight='bold').encode(text=alt.Text('Rate:Q',format='.2%'))
+        halo = cbase.mark_text(dy=-15,dx=9,fontSize=11,fontWeight='bold',stroke='white',strokeWidth=3).encode(text=alt.Text('Rate:Q',format='.2%'))
         conversion_layer = alt.layer(cline,halo,clabel)
         chart = alt.layer(count_layer,conversion_layer).resolve_scale(y='independent').properties(height=panel_height-65).configure_view(stroke=None).configure_axis(gridColor='#E2E8F0',labelFontSize=11,titleFontSize=12).configure_legend(labelFontSize=12)
         st.altair_chart(chart,use_container_width=True)
