@@ -199,7 +199,7 @@ def explanation(d,title,den,k,actions=None,show_bank=False,color=BLUE):
     if actions:
         st.markdown('**Current:** '+actions[0])
         if actions[1]: st.markdown('**Next:** '+actions[1])
-    if show_bank: bank_table(d)
+    if show_bank: bank_table(d,k+"_banks")
     record_toggle(d,k)
 
 @st.dialog('Stage explanation',width='large')
@@ -240,17 +240,64 @@ def detail(d,title='Lead records',actions=None,kind='',depth=0,den=None):
         for i,(name,g) in enumerate(groups(d,'leadStage')):
             explanation(g,pretty(name),len(d),f'summary{i}',rule(name))
 
+def indian_number(v, decimals=2):
+    if pd.isna(v): return '—'
+    sign = '-' if v < 0 else ''
+    whole, _, fraction = f'{abs(v):.{decimals}f}'.partition('.')
+    tail, head = whole[-3:], whole[:-3]
+    parts = []
+    while head:
+        parts.insert(0, head[-2:]); head = head[:-2]
+    return sign + ','.join(parts + [tail]) + ('.' + fraction if decimals else '')
+
+
+def filter_rows(df, k):
+    # Native Streamlit controls: select columns, then choose values or numeric ranges.
+    out = df.copy()
+    with st.expander('Column filters', expanded=False):
+        columns = st.multiselect('Filter columns', list(df.columns), key=k+'_columns')
+        for i, col in enumerate(columns):
+            series = df[col]
+            prefix = k+'_filter_'+str(list(df.columns).index(col))
+            if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
+                valid = series.dropna()
+                if valid.empty: continue
+                lo, hi = float(valid.min()), float(valid.max())
+                a, b = st.columns(2)
+                lower = a.number_input(f'{col} minimum', value=lo, key=prefix+'_min')
+                upper = b.number_input(f'{col} maximum', value=hi, key=prefix+'_max')
+                missing = st.checkbox(f'Include blank {col}', value=True, key=prefix+'_blank')
+                mask = out[col].between(lower, upper)
+                if missing: mask |= out[col].isna()
+                out = out[mask]
+            else:
+                labels = series.astype('string').fillna('(Blank)')
+                options = sorted(labels.unique().tolist())
+                selected = st.multiselect(str(col), options, key=prefix+'_values', placeholder='All values (type to search)')
+                if selected: out = out[out[col].astype('string').fillna('(Blank)').isin(selected)]
+        st.caption(f'{len(out):,} of {len(df):,} rows')
+    return out
+
+
+def filtered_table(df, k, **kwargs):
+    out = filter_rows(df, k)
+    formats = {c: indian_number for c in out.columns if pd.api.types.is_numeric_dtype(out[c]) and ('value' in str(c).lower() or 'pricing' in str(c).lower())}
+    display = out.style.format(formats, na_rep='—') if formats else out
+    st.dataframe(display, **kwargs)
+    return out
+
+
 def records(d,k):
     cols=[c for c in ['leadCode','Partner Region','leadStage','_raw_sub','_raw_loan_sub','NBFC','Project Value'] if c in d]
     query=st.text_input('Search lead code',key=k+'search')
     if query: d=d[d.leadCode.astype(str).str.contains(query,case=False,regex=False)]
-    st.dataframe(d[cols].rename(columns={"_raw_sub":"Original lead sub-stage","_raw_loan_sub":"Original loan sub-stage"}),hide_index=True,use_container_width=True,height=300)
-    download(d[cols].rename(columns={'_raw_sub':'Original lead sub-stage','_raw_loan_sub':'Original loan sub-stage'}),k+'download')
+    visible = filtered_table(d[cols].rename(columns={"_raw_sub":"Original lead sub-stage","_raw_loan_sub":"Original loan sub-stage"}), k+'_grid', hide_index=True,use_container_width=True,height=300)
+    download(visible,k+'download')
 
 def sub_table(d,col,k):
     t=d.groupby(col).agg(Leads=('leadCode','nunique'),**{'Project Value':('Project Value',lambda x:x.sum(min_count=1))}).reset_index()
     t['Share %']=(100*t.Leads/max(len(d),1)).round(2)
-    st.dataframe(t,hide_index=True,use_container_width=True)
+    filtered_table(t,k+"_sub_grid",hide_index=True,use_container_width=True)
     if not t.empty:
         selected=st.selectbox('Sub-stage records',t[col].tolist(),key=k+'select'); records(d[d[col]==selected],k+'records')
 
@@ -267,31 +314,31 @@ def node(title,d,den,k,color=BLUE,actions=None,solid=False,extra=None,kind=''):
 def connector():
     st.markdown('<svg viewBox="0 0 1000 20" preserveAspectRatio="none" width="100%" height="14"><path d="M500 0 V10 H250 V20 M500 10 H750 V20" fill="none" stroke="#94a3b8" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>',unsafe_allow_html=True)
 
-def bank_table(d):
+def bank_table(d,k):
     if d.empty:return
     t=d.groupby(BANK).agg(Leads=('leadCode','nunique'),**{'Project Value':('Project Value',lambda x:x.sum(min_count=1))}).reset_index(); t['Share %']=(100*t.Leads/len(d)).round(2)
-    st.dataframe(t,hide_index=True,use_container_width=True)
+    filtered_table(t,k+"_bank_grid",hide_index=True,use_container_width=True)
 
 def insights(d,k):
     c,e=history(d)
     st.metric('Unique cases',len(d)); st.caption('Recorded applications, not confirmed login events. Missing history is not zero attempts.')
     if c.empty:return
     t=c.groupby('Attempt group').size().rename('Cases').reset_index(); t['Share %']=(100*t.Cases/len(c)).round(2)
-    st.dataframe(t,hide_index=True,use_container_width=True)
+    filtered_table(t,k+"_attempt_grid",hide_index=True,use_container_width=True)
     st.caption(f'Attempt count / parsed history mismatches: {int(c["Count mismatch"].sum())}')
     b=st.selectbox('Attempt group',t['Attempt group'].tolist(),key=k+'attempt')
     ids=c.loc[c['Attempt group']==b,'leadCode']; h=e[e.leadCode.isin(ids)]
     with st.expander('Cases in selected attempt group'): records(d[d.leadCode.isin(ids)],k+'group')
     if h.empty:st.info('No recorded attempt history in this group.');return
     table=h.groupby('Lender').agg(Cases=('leadCode','nunique'),Events=('leadCode','size')).reset_index()
-    st.dataframe(table,hide_index=True,use_container_width=True)
+    filtered_table(table,k+"_lender_grid",hide_index=True,use_container_width=True)
     bank=st.selectbox('Lender',['All']+table.Lender.tolist(),key=k+'lender'); h=h if bank=='All' else h[h.Lender==bank]
-    st.dataframe(h.groupby('Status').size().rename('Events').reset_index(),hide_index=True)
+    filtered_table(h.groupby('Status').size().rename('Events').reset_index(),k+'_status_grid',hide_index=True)
     # Only rejected or close-lost events contribute to reason counts.
     z=h[h.Status.map(key).isin(LOST)].explode('Tags')
     if z.empty:return
     t=z.groupby('Tags').agg(Cases=('leadCode','nunique'),Events=('leadCode','size')).reset_index().sort_values('Cases',ascending=False)
-    st.dataframe(t,hide_index=True,use_container_width=True)
+    filtered_table(t,k+"_reason_grid",hide_index=True,use_container_width=True)
     st.caption('Multiple reasons may apply to one case. Transfer and cash movement are separate tags, not confirmed credit failures. Score bands are reported values, not eligibility rules.')
     reason=st.selectbox('Reason category',t.Tags.tolist(),key=k+'reason')
     with st.expander('Matching lead records'): records(d[d.leadCode.isin(z.loc[z.Tags==reason,'leadCode'])],k+'reasonopen')
@@ -319,6 +366,7 @@ def monthly_section(d):
         return
     cols = ['Month', 'Leads', 'Projects', 'Project Value', 'Converted Value', 'Pending Value']
     table = m.rename(columns={'Unconverted Value': 'Pending Value'})[cols].copy()
+    table = filter_rows(table, "monthly_summary")
     total = {'Month': 'Total', 'Leads': int(table.Leads.sum()), 'Projects': int(table.Projects.sum())}
     for c in cols[3:]:
         total[c] = table[c].sum(min_count=1)
@@ -340,20 +388,24 @@ def monthly_section(d):
             is_total = row['Month'] == 'Total'
             html += '<tr class="monthly-total">' if is_total else '<tr>'
             vals = [month_label(row['Month']), f"{row['Leads']:,}", f"{row['Projects']:,}"]
-            vals += [f"{row[c]:,.2f}" if pd.notna(row[c]) else '—' for c in cols[3:]]
+            vals += [indian_number(row[c]) for c in cols[3:]]
             html += ''.join(f'<td>{escape(str(v))}</td>' for v in vals) + '</tr>'
         html += '</tbody></table></div>'
         st.markdown(f"""<style>
         .monthly-scroll {{overflow-x:auto; border:1px solid #DCE4EE; border-radius:9px; min-height:{panel_height}px;}}
         .monthly-table {{width:100%; border-collapse:collapse; font-size:clamp(11px,.76vw,14px); font-variant-numeric:tabular-nums; color:#102B4E;}}
-        .monthly-table th,.monthly-table td {{padding:9px 5px; text-align:right; border-bottom:1px solid #E2E8F0; height:42px; white-space:nowrap;}}
+        .monthly-table th,.monthly-table td {{padding:9px 5px; text-align:center; border-bottom:1px solid #E2E8F0; height:42px; white-space:nowrap;}}
         .monthly-table th {{background:#F1F5F9; font-weight:650; white-space:normal; line-height:1.2;}}
-        .monthly-table th:first-child,.monthly-table td:first-child {{text-align:left; padding-left:9px;}}
+        .monthly-table th:first-child,.monthly-table td:first-child {{text-align:center; padding-left:5px;}}
         .monthly-table tbody tr:nth-child(even) {{background:#F8FAFC;}}
         .monthly-table .monthly-total {{background:#EAF3FC!important; font-weight:750;}}
         </style>{html}""", unsafe_allow_html=True)
     with right:
         st.markdown('**Leads, Projects & Conversion — Month-wise**')
+        m = m[m.Month.isin(table.loc[table.Month != 'Total', 'Month'])]
+        if m.empty:
+            st.info('No months match the table filters.')
+            return
         plot = m.assign(Label=m.Month.map(month_label), Rate=m['Conversion %']/100)
         order = plot.Label.tolist()
         counts = plot.melt(id_vars=['Month','Label'], value_vars=['Leads','Projects'], var_name='Metric', value_name='Count')
