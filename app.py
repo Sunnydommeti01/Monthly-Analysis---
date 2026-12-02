@@ -457,10 +457,81 @@ def render_tree(d):
     node('Status Review',review,len(d),'review',GREY)
     st.caption('Percentages use the immediate parent. Values exclude missing prices. Moved to Credit retains the combined credit/project reporting definition.')
 
+VENDOR='Vendor / CP'
+VENDOR_CATEGORIES=['Super Active','Active','Single Project','Inactive','Zero Activity']
+
+def vendor_matrix(d, universe, months):
+    # One row per recorded vendor name; region lists preserve multi-region activity.
+    def clean(x): return x.astype(str).str.strip().str.replace(r'\s+',' ',regex=True)
+    def mapped(x): return ~x.str.casefold().isin(INVALID | {'unmapped / direct','unmapped','direct'})
+    u=universe.copy(); u[VENDOR]=clean(u[VENDOR]); u=u[mapped(u[VENDOR])]
+    a=d.copy(); a[VENDOR]=clean(a[VENDOR]); a=a[mapped(a[VENDOR])]
+    u['_vendor_id']=u[VENDOR].str.casefold(); a['_vendor_id']=a[VENDOR].str.casefold()
+    by={k:g for k,g in a.groupby('_vendor_id',sort=False)}
+    rows=[]
+    for k,g in u.groupby('_vendor_id',sort=False):
+        h=by.get(k,a.iloc[:0]); p=h[h._stage.isin(PROJECT)]; q=h[~h._stage.isin(PROJECT)]
+        n,j=len(h),len(p)
+        category='Super Active' if j>10 else 'Active' if j>1 else 'Single Project' if j==1 else 'Inactive' if n else 'Zero Activity'
+        row={VENDOR:g[VENDOR].iloc[0],REG:', '.join(sorted((h if n else g)[REG].astype(str).unique())), 'Activity':category}
+        mg={m:t for m,t in h.groupby('_month',sort=False)}
+        for m in months:
+            t=mg.get(m,h.iloc[:0]); l=len(t); z=int(t._stage.isin(PROJECT).sum()); rate=f'{pct(z,l):.1f}%' if l else 'N/A'
+            row[m]=f'{l} / {z}\n{rate}'
+        row.update({'Total Leads':n,'Total Projects':j,'Conversion %':round(pct(j,n),2) if n else None,'Project Value':value(h) if n else 0.,'Converted Value':value(p) if j else 0.,'Pending Value':value(q) if len(q) else 0.,'Missing Price':int(h['Project Value'].isna().sum())})
+        rows.append(row)
+    cols=[VENDOR,REG,'Activity',*months,'Total Leads','Total Projects','Conversion %','Project Value','Converted Value','Pending Value','Missing Price']
+    return pd.DataFrame(rows,columns=cols).sort_values(['Total Projects','Total Leads',VENDOR],ascending=[False,False,True]).reset_index(drop=True)
+
+@st.fragment
+def vendor_section(d, universe, months):
+    from html import escape
+    st.divider(); st.subheader('Vendor / CP Performance & Intelligence')
+    t=vendor_matrix(d,universe,months)
+    if t.empty: st.info('No mapped vendors in the selected scope.'); return
+    counts=t.Activity.value_counts(); total=len(t)
+    colors=[GREEN,BLUE,'#7950A0',ORANGE,GREY]
+    descriptions=['11+ projects','2–10 projects','Exactly 1 project','Leads, no projects','No leads or projects']
+    cards=st.columns(5)
+    for c,cat,color,desc in zip(cards,VENDOR_CATEGORIES,colors,descriptions):
+        n=int(counts.get(cat,0))
+        with c:
+            st.markdown(f'<div style="border:1px solid #dce4ee;border-top:4px solid {color};border-radius:9px;padding:12px 5px;text-align:center;background:{BG.get(color,"#F5F3FA")}"><b style="color:{color}">{escape(cat)}</b><div style="font-size:30px;font-weight:750;color:#102B4E">{n:,}</div><div style="font-size:13px">{pct(n,total):.1f}% of {total:,} vendors</div><div style="font-size:12px;color:#64748B">{desc}</div></div>',unsafe_allow_html=True)
+    st.caption('Zero Activity counts previously observed vendors only. A complete registered vendor master is required to count vendors who have never generated leads. Unmapped / Direct leads are excluded.')
+    st.markdown('**Data exploration**')
+    a,b,c=st.columns([2,2,2]);
+    with a: category=st.selectbox('Vendor activity',['All vendors',*VENDOR_CATEGORIES],key='vendor_activity')
+    with b: query=st.text_input('Search vendor or region',key='vendor_search')
+    with c: sort=st.selectbox('Rank by',['Total Projects','Total Leads','Project Value','Converted Value','Pending Value','Conversion %'],key='vendor_rank')
+    v=t if category=='All vendors' else t[t.Activity.eq(category)]
+    if query: v=v[v[VENDOR].str.contains(query,case=False,regex=False)|v[REG].str.contains(query,case=False,regex=False)]
+    v=v.sort_values(sort,ascending=False,na_position='last')
+    n=int(v['Total Leads'].sum()); p=int(v['Total Projects'].sum())
+    metrics=st.columns(6)
+    for c,label,val in zip(metrics,['Vendors','Leads','Projects','Conversion','Total value','Pending value'],[f'{len(v):,}',f'{n:,}',f'{p:,}',f'{pct(p,n):.2f}%' if n else 'N/A',money(v['Project Value'].sum(min_count=1)),money(v['Pending Value'].sum(min_count=1))]): c.metric(label,val)
+    st.markdown('**Vendor monthly performance matrix**')
+    st.caption('Each month: Leads / Projects and conversion %. Select Single Project to see vendors with exactly one project. Pending value includes all unconverted leads with known prices.')
+    labels={m:pd.to_datetime(m,format='%Y-%m').strftime('%b %y') for m in months if re.fullmatch(r'\d{4}-\d{2}',m)}
+    display=v.rename(columns=labels)
+    # Native grid: no additional AG Grid or HTML iframe overhead for this module.
+    config={c:st.column_config.NumberColumn(c,format='%.2f') for c in ['Project Value','Converted Value','Pending Value','Conversion %']}
+    st.dataframe(display,hide_index=True,height=440,use_container_width=True,column_config=config)
+    totals={VENDOR:'Total',REG:'', 'Activity':''}
+    for m in months:
+        pairs=v[m].str.split('\n').str[0].str.split(' / ',expand=True) if len(v) else None
+        l=int(pairs[0].astype(int).sum()) if pairs is not None else 0; j=int(pairs[1].astype(int).sum()) if pairs is not None else 0
+        totals[labels.get(m,m)]=f'{l} / {j}\n{pct(j,l):.1f}%' if l else '0 / 0\nN/A'
+    totals.update({'Total Leads':n,'Total Projects':p,'Conversion %':round(pct(p,n),2) if n else None})
+    for col in ['Project Value','Converted Value','Pending Value','Missing Price']: totals[col]=v[col].sum(min_count=1)
+    st.dataframe(pd.DataFrame([totals],columns=display.columns),hide_index=True,use_container_width=True,column_config=config)
+    st.download_button('Download vendor matrix CSV',pd.concat([display,pd.DataFrame([totals],columns=display.columns)],ignore_index=True).to_csv(index=False).encode('utf-8-sig'),'Vendor_Performance.csv',key='vendor_matrix_csv')
+    st.caption('Vendor identity uses case-insensitive names with normalized spaces; similar spellings are not merged. Multi-region vendors are counted once. Missing prices are not treated as zero.')
+
+
 def main():
     import uuid
     if "cache_token" not in st.session_state: st.session_state["cache_token"] = uuid.uuid4().hex
-    st.sidebar.caption("Build: LIGHT-TABLE-04")
+    st.sidebar.caption("Build: VENDOR-INTELLIGENCE-05")
     st.markdown("""<style>
     .block-container {max-width:100%;padding:2rem 1.25rem 1rem;}
     .tree-heading {text-align:center;font-size:15px;line-height:1.4;}
@@ -493,6 +564,11 @@ def main():
         st.form_submit_button('Apply dashboard filters')
     for col,selected in selections.items():
         if selected: d=d[d[col].isin(selected)]
+    universe=cached[1]
+    for col in [REG,VENDOR,"Owner Name"]:
+        if selections[col]: universe=universe[universe[col].isin(selections[col])]
+    months=sorted(selections["_month"] or universe["_month"].unique().tolist())
     render_tree(d)
     monthly_section(d)
+    vendor_section(d,universe,months)
 if __name__=='__main__':main()
