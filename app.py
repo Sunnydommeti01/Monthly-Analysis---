@@ -259,18 +259,41 @@ def filtered_table(df, k, **kwargs):
     builder.configure_default_column(sortable=True, filter=True, resizable=True,
                                      suppressMovable=True, cellStyle={'textAlign':'center'},
                                      headerClass='center-header', minWidth=90)
+    checkbox_filter = JsCode(r"""class ExcelCheckboxFilter {
+ init(p){this.params=p;this.model=null;this.draft=null;this.gui=document.createElement('div');this.gui.style.cssText='width:290px;padding:12px;background:#fff;color:#18334d;font:13px Arial;box-sizing:border-box';this.gui.addEventListener('keydown',e=>{if(e.key!=='Escape')e.stopPropagation()});this.build();}
+ el(tag,text,css,parent){let e=document.createElement(tag);if(text)e.textContent=text;if(css)e.style.cssText=css;if(parent)parent.appendChild(e);return e;}
+ button(text,fn,parent){let b=this.el('button',text,'background:#fff;color:#18334d;border:1px solid #d5dee8;border-radius:4px;padding:7px 10px;cursor:pointer;text-align:left',parent);b.type='button';b.onclick=fn;return b;}
+ build(){let g=this.gui;g.replaceChildren();let top=this.el('div','','display:grid;gap:5px;margin-bottom:9px',g);for(let [label,sort] of [['↑  Sort ascending','asc'],['↓  Sort descending','desc']])this.button(label,()=>{this.params.api.applyColumnState({state:[{colId:this.params.column.getColId(),sort}],defaultState:{sort:null}});this.close()},top);this.button('Clear filter',()=>{this.model=null;this.draft=null;this.params.filterChangedCallback();this.close()},top);
+ let numeric=this.params.colDef.type==='numericColumn'||(Array.isArray(this.params.colDef.type)&&this.params.colDef.type.includes('numericColumn'));this.el('div',numeric?'Number filters':'Text filters','font-weight:bold;margin:8px 0 5px',g);this.op=this.el('select','','width:100%;padding:6px;border:1px solid #ccd5df;margin-bottom:5px',g);let ops=numeric?[['','No condition'],['eq','Equals'],['ne','Does not equal'],['gt','Greater than'],['ge','Greater than or equal'],['lt','Less than'],['le','Less than or equal'],['between','Between']]:[['','No condition'],['eq','Equals'],['ne','Does not equal'],['starts','Begins with'],['ends','Ends with'],['contains','Contains'],['notcontains','Does not contain']];for(let [v,t] of ops){let o=this.el('option',t,'',this.op);o.value=v;}this.numeric=numeric;this.arg=this.el('input','','width:100%;box-sizing:border-box;padding:6px;margin-bottom:5px',g);this.arg.placeholder='Filter value';this.arg2=this.el('input','','width:100%;box-sizing:border-box;padding:6px;margin-bottom:5px',g);this.arg2.placeholder='Upper value';if(numeric){this.arg.type='number';this.arg2.type='number'}this.op.onchange=()=>this.conditionUI();this.search=this.el('input','','width:100%;box-sizing:border-box;padding:7px;border:1px solid #ccd5df;border-radius:4px;margin:6px 0',g);this.search.placeholder='Search';this.search.oninput=()=>this.render();this.list=this.el('div','','height:205px;overflow:auto;border:1px solid #d5dee8;border-radius:4px;padding:5px',g);this.error=this.el('div','','color:#b42318;font-size:12px;margin-top:4px',g);let foot=this.el('div','','display:flex;justify-content:flex-end;gap:8px;margin-top:10px',g);let ok=this.button('OK',()=>this.apply(),foot);ok.style.background='#1565c0';ok.style.color='white';this.button('Cancel',()=>this.close(),foot);this.conditionUI();}
+ conditionUI(){this.arg.style.display=this.op.value?'block':'none';this.arg2.style.display=this.op.value==='between'?'block':'none';}
+ key(n){let v=this.params.getValue(n);return v==null||v===''?'b:':'v:'+String(v)}
+ label(k){if(k==='b:')return '(Blanks)';let v=k.slice(2);return this.numeric&&/value|pricing/i.test(this.params.colDef.field||'')&&Number.isFinite(Number(v))?Number(v).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}):v;}
+ values(){let s=new Set();this.params.api.forEachNode(n=>{if(n.data&&!n.rowPinned)s.add(this.key(n))});return [...s].sort((a,b)=>this.label(a).localeCompare(this.label(b),undefined,{numeric:true}));}
+ render(){let all=this.values(),q=this.search.value.toLowerCase(),visible=all.filter(k=>this.label(k).toLowerCase().includes(q));this.list.replaceChildren();let active=k=>this.draft===null||this.draft.has(k);let add=(label,checked,fn)=>{let row=this.el('label','','display:flex;align-items:center;gap:7px;padding:4px;cursor:pointer;overflow-wrap:anywhere',this.list);let box=this.el('input','','accent-color:#1565c0;flex-shrink:0',row);box.type='checkbox';box.checked=checked;box.onchange=()=>fn(box.checked);row.append(document.createTextNode(label));return box};let master=add('(Select All)',visible.length>0&&visible.every(active),c=>{if(this.draft===null)this.draft=new Set(all);visible.forEach(k=>c?this.draft.add(k):this.draft.delete(k));this.render()});master.indeterminate=visible.some(active)&&!visible.every(active);for(let k of visible)add(this.label(k),active(k),c=>{if(this.draft===null)this.draft=new Set(all);c?this.draft.add(k):this.draft.delete(k);this.render()});}
+ apply(){let op=this.op.value,a=this.arg.value,b=this.arg2.value;if(op&&(!a.trim()||(op==='between'&&(!b.trim()||Number(a)>Number(b))))){this.error.textContent='Enter valid filter values.';return;}let all=this.values();let values=this.draft===null||all.every(k=>this.draft.has(k))?null:[...this.draft];this.model=values===null&&!op?null:{values,op,a,b};this.params.filterChangedCallback();this.close();}
+ close(){if(this.hidePopup)this.hidePopup();}
+ getGui(){return this.gui;}
+ afterGuiAttached(p){this.hidePopup=p&&p.hidePopup;this.draft=this.model&&this.model.values!==null?new Set(this.model.values):null;this.op.value=this.model?.op||'';this.arg.value=this.model?.a||'';this.arg2.value=this.model?.b||'';this.search.value='';this.error.textContent='';this.conditionUI();this.render();this.search.focus();}
+ isFilterActive(){return this.model!==null;}
+ doesFilterPass(p){let m=this.model;if(!m)return true;let k=this.key(p.node);if(m.values!==null&&!m.values.includes(k))return false;if(!m.op)return true;if(k==='b:')return false;let v=k.slice(2),a=m.a,b=m.b;if(this.numeric){v=Number(v);a=Number(a);b=Number(b);if(!Number.isFinite(v))return false;}else{v=v.toLowerCase();a=a.toLowerCase();}switch(m.op){case 'eq':return v===a;case 'ne':return v!==a;case 'gt':return v>a;case 'ge':return v>=a;case 'lt':return v<a;case 'le':return v<=a;case 'between':return v>=a&&v<=b;case 'starts':return v.startsWith(a);case 'ends':return v.endsWith(a);case 'contains':return v.includes(a);case 'notcontains':return !v.includes(a);default:return true;}}
+ getModel(){return this.model;}setModel(m){this.model=m||null;}
+}""")
     for col in data.columns:
         numeric = pd.api.types.is_numeric_dtype(data[col])
-        builder.configure_column(col, filter='agNumberColumnFilter' if numeric else 'agTextColumnFilter',
-                                 filterParams={'buttons':['apply','reset'], 'closeOnApply':True})
+        builder.configure_column(col, filter=checkbox_filter, floatingFilter=False, type="numericColumn" if numeric else "textColumn")
         if numeric and ('value' in col.lower() or 'pricing' in col.lower()):
             builder.configure_column(col, valueFormatter=JsCode("function(p){return p.value == null ? '—' : Number(p.value).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});}"), minWidth=145)
     options = builder.build()
     options['suppressMenuHide'] = True
-    options['columnMenu'] = 'legacy'
+    options['columnMenu'] = 'new'
+    options['suppressHeaderFilterButton'] = False
     options['rowHeight'] = 42
     options['headerHeight'] = 48
     options['animateRows'] = False
+    options['enableFilterHandlers'] = False
+    if 'total' in kwargs:
+        options['pinnedBottomRowData'] = [dict(kwargs['total'], Month='All months')]
+        options['getRowStyle'] = JsCode("function(p){return p.node.rowPinned ? {fontWeight:'bold',backgroundColor:'#e7f1fa'} : null;}")
     response = AgGrid(data, gridOptions=options, key=k, height=kwargs.get('height', min(420, max(145, 52+42*len(data)))),
                       data_return_mode=DataReturnMode.FILTERED_AND_SORTED,
                       update_on=['filterChanged','sortChanged'], allow_unsafe_jscode=True,
@@ -374,10 +397,10 @@ def monthly_section(d):
         st.markdown('**Monthly summary · INR**')
         body = table[table.Month != 'Total'].copy()
         body['Month'] = body.Month.map(month_label)
-        shown = filtered_table(body, 'monthly_summary_grid', height=panel_height)
+        shown = filtered_table(body, 'monthly_summary_grid', height=panel_height, total=total)
         total = {'Month':'Total', 'Leads':int(shown.Leads.sum()), 'Projects':int(shown.Projects.sum())}
         for c in cols[3:]: total[c] = shown[c].sum(min_count=1)
-        st.markdown('**Filtered total**')
+        st.markdown('**Filtered total (selected months)**')
         st.markdown(' | '.join([f"Leads: **{total['Leads']:,}**", f"Projects: **{total['Projects']:,}**"] + [f"{c}: **{indian_number(total[c])}**" for c in cols[3:]]))
         table = pd.concat([shown, pd.DataFrame([total])], ignore_index=True)
     with right:
