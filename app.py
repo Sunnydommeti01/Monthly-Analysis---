@@ -251,40 +251,32 @@ def indian_number(v, decimals=2):
     return sign + ','.join(parts + [tail]) + ('.' + fraction if decimals else '')
 
 
-def filter_rows(df, k):
-    # Native Streamlit controls: select columns, then choose values or numeric ranges.
-    out = df.copy()
-    with st.expander('Column filters', expanded=False):
-        columns = st.multiselect('Filter columns', list(df.columns), key=k+'_columns')
-        for i, col in enumerate(columns):
-            series = df[col]
-            prefix = k+'_filter_'+str(list(df.columns).index(col))
-            if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
-                valid = series.dropna()
-                if valid.empty: continue
-                lo, hi = float(valid.min()), float(valid.max())
-                a, b = st.columns(2)
-                lower = a.number_input(f'{col} minimum', value=lo, key=prefix+'_min')
-                upper = b.number_input(f'{col} maximum', value=hi, key=prefix+'_max')
-                missing = st.checkbox(f'Include blank {col}', value=True, key=prefix+'_blank')
-                mask = out[col].between(lower, upper)
-                if missing: mask |= out[col].isna()
-                out = out[mask]
-            else:
-                labels = series.astype('string').fillna('(Blank)')
-                options = sorted(labels.unique().tolist())
-                selected = st.multiselect(str(col), options, key=prefix+'_values', placeholder='All values (type to search)')
-                if selected: out = out[out[col].astype('string').fillna('(Blank)').isin(selected)]
-        st.caption(f'{len(out):,} of {len(df):,} rows')
-    return out
-
-
 def filtered_table(df, k, **kwargs):
-    out = filter_rows(df, k)
-    formats = {c: indian_number for c in out.columns if pd.api.types.is_numeric_dtype(out[c]) and ('value' in str(c).lower() or 'pricing' in str(c).lower())}
-    display = out.style.format(formats, na_rep='—') if formats else out
-    st.dataframe(display, **kwargs)
-    return out
+    # Column-header dropdowns using the AG Grid community edition.
+    from st_aggrid import AgGrid, GridOptionsBuilder, JsCode, DataReturnMode
+    data = df.copy().reset_index(drop=True)
+    builder = GridOptionsBuilder.from_dataframe(data)
+    builder.configure_default_column(sortable=True, filter=True, resizable=True,
+                                     suppressMovable=True, cellStyle={'textAlign':'center'},
+                                     headerClass='center-header', minWidth=90)
+    for col in data.columns:
+        numeric = pd.api.types.is_numeric_dtype(data[col])
+        builder.configure_column(col, filter='agNumberColumnFilter' if numeric else 'agTextColumnFilter',
+                                 filterParams={'buttons':['apply','reset'], 'closeOnApply':True})
+        if numeric and ('value' in col.lower() or 'pricing' in col.lower()):
+            builder.configure_column(col, valueFormatter=JsCode("function(p){return p.value == null ? '—' : Number(p.value).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});}"), minWidth=145)
+    options = builder.build()
+    options['suppressMenuHide'] = True
+    options['columnMenu'] = 'legacy'
+    options['rowHeight'] = 42
+    options['headerHeight'] = 48
+    options['animateRows'] = False
+    response = AgGrid(data, gridOptions=options, key=k, height=kwargs.get('height', min(420, max(145, 52+42*len(data)))),
+                      data_return_mode=DataReturnMode.FILTERED_AND_SORTED,
+                      update_on=['filterChanged','sortChanged'], allow_unsafe_jscode=True,
+                      enable_enterprise_modules=False, theme='streamlit',
+                      custom_css={'.ag-header-cell-label':{'justify-content':'center'}})
+    return pd.DataFrame(response.data, columns=data.columns)
 
 
 def records(d,k):
@@ -366,7 +358,6 @@ def monthly_section(d):
         return
     cols = ['Month', 'Leads', 'Projects', 'Project Value', 'Converted Value', 'Pending Value']
     table = m.rename(columns={'Unconverted Value': 'Pending Value'})[cols].copy()
-    table = filter_rows(table, "monthly_summary")
     total = {'Month': 'Total', 'Leads': int(table.Leads.sum()), 'Projects': int(table.Projects.sum())}
     for c in cols[3:]:
         total[c] = table[c].sum(min_count=1)
@@ -381,28 +372,17 @@ def monthly_section(d):
             return str(v)
     with left:
         st.markdown('**Monthly summary · INR**')
-        headers = ['Month', 'Leads', 'Projects', 'Project Value', 'Converted Value', 'Pending Value']
-        html = '<div class="monthly-scroll"><table class="monthly-table"><thead><tr>'
-        html += ''.join(f'<th>{escape(c)}</th>' for c in headers) + '</tr></thead><tbody>'
-        for _, row in table.iterrows():
-            is_total = row['Month'] == 'Total'
-            html += '<tr class="monthly-total">' if is_total else '<tr>'
-            vals = [month_label(row['Month']), f"{row['Leads']:,}", f"{row['Projects']:,}"]
-            vals += [indian_number(row[c]) for c in cols[3:]]
-            html += ''.join(f'<td>{escape(str(v))}</td>' for v in vals) + '</tr>'
-        html += '</tbody></table></div>'
-        st.markdown(f"""<style>
-        .monthly-scroll {{overflow-x:auto; border:1px solid #DCE4EE; border-radius:9px; min-height:{panel_height}px;}}
-        .monthly-table {{width:100%; border-collapse:collapse; font-size:clamp(11px,.76vw,14px); font-variant-numeric:tabular-nums; color:#102B4E;}}
-        .monthly-table th,.monthly-table td {{padding:9px 5px; text-align:center; border-bottom:1px solid #E2E8F0; height:42px; white-space:nowrap;}}
-        .monthly-table th {{background:#F1F5F9; font-weight:650; white-space:normal; line-height:1.2;}}
-        .monthly-table th:first-child,.monthly-table td:first-child {{text-align:center; padding-left:5px;}}
-        .monthly-table tbody tr:nth-child(even) {{background:#F8FAFC;}}
-        .monthly-table .monthly-total {{background:#EAF3FC!important; font-weight:750;}}
-        </style>{html}""", unsafe_allow_html=True)
+        body = table[table.Month != 'Total'].copy()
+        body['Month'] = body.Month.map(month_label)
+        shown = filtered_table(body, 'monthly_summary_grid', height=panel_height)
+        total = {'Month':'Total', 'Leads':int(shown.Leads.sum()), 'Projects':int(shown.Projects.sum())}
+        for c in cols[3:]: total[c] = shown[c].sum(min_count=1)
+        st.markdown('**Filtered total**')
+        st.markdown(' | '.join([f"Leads: **{total['Leads']:,}**", f"Projects: **{total['Projects']:,}**"] + [f"{c}: **{indian_number(total[c])}**" for c in cols[3:]]))
+        table = pd.concat([shown, pd.DataFrame([total])], ignore_index=True)
     with right:
         st.markdown('**Leads, Projects & Conversion — Month-wise**')
-        m = m[m.Month.isin(table.loc[table.Month != 'Total', 'Month'])]
+        m = m[m.Month.map(month_label).isin(shown.Month)]
         if m.empty:
             st.info('No months match the table filters.')
             return
