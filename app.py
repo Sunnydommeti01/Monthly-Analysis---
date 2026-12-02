@@ -1,4 +1,3 @@
-import uuid
 import re, pandas as pd, streamlit as st
 from io import BytesIO
 from pathlib import Path
@@ -176,8 +175,7 @@ def parse(text):
         out.append(dict(Attempt=int(m[1]),Lender=field('NBFC').upper() or 'NOT UPDATED',Status=field('Status'),Reason=reason,Date=field('Date'),Tags=tags(reason)))
     return out
 
-@st.cache_data(show_spinner=False, max_entries=16, ttl=600)
-def history(d, session_token):
+def history(d):
     cases=[]; events=[]
     for _,r in d.iterrows():
         a=parse(r.get('Progress','')); reported=pd.to_numeric(r.get('Login Attempts'),errors='coerce')
@@ -201,8 +199,7 @@ def explanation(d,title,den,k,actions=None,show_bank=False,color=BLUE):
     if actions:
         st.markdown('**Current:** '+actions[0])
         if actions[1]: st.markdown('**Next:** '+actions[1])
-    if show_bank and st.checkbox('View lender breakdown', key=k+'_show_banks'):
-        bank_table(d,k+'_banks')
+    if show_bank: bank_table(d,k+"_banks")
     record_toggle(d,k)
 
 @st.dialog('Stage explanation',width='large')
@@ -211,9 +208,9 @@ def detail(d,title='Lead records',actions=None,kind='',depth=0,den=None):
     terminal=kind in LOST
     explanation(d,title,den,'main',actions,kind in CREDIT,RED if terminal else GREEN if kind=='approved' else BLUE)
     if terminal:
-        view=st.radio('View', ['In-depth Insights','Recorded sub-stages'], horizontal=True, key='terminal_view')
-        if view=='In-depth Insights': insights(d,'terminal')
-        else:
+        tabs=st.tabs(['In-depth Insights','Recorded sub-stages'])
+        with tabs[0]: insights(d,'terminal')
+        with tabs[1]:
             for i,(name,g) in enumerate(groups(d,'loanSubStage')):
                 explanation(g,pretty(name),len(d),f'term{i}',rule(name,True),True,RED)
     elif kind=='pricing':
@@ -272,11 +269,11 @@ def filtered_table(df, k, **kwargs):
  key(n){let v=this.params.getValue(n);return v==null||v===''?'b:':'v:'+String(v)}
  label(k){if(k==='b:')return '(Blanks)';let v=k.slice(2);return this.numeric&&/value|pricing/i.test(this.params.colDef.field||'')&&Number.isFinite(Number(v))?Number(v).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}):v;}
  values(){let s=new Set();this.params.api.forEachNode(n=>{if(n.data&&!n.rowPinned)s.add(this.key(n))});return [...s].sort((a,b)=>this.label(a).localeCompare(this.label(b),undefined,{numeric:true}));}
- render(){let all=this.values(),q=this.search.value.toLowerCase(),visible=all.filter(k=>this.label(k).toLowerCase().includes(q));this.list.replaceChildren();let active=k=>this.draft===null||this.draft.has(k);let add=(label,checked,fn)=>{let row=this.el('label','','display:flex;align-items:center;gap:7px;padding:4px;cursor:pointer;overflow-wrap:anywhere',this.list);let box=this.el('input','','accent-color:#1565c0;flex-shrink:0',row);box.type='checkbox';box.checked=checked;box.onchange=()=>fn(box.checked);row.append(document.createTextNode(label));return box};let master=add('(Select All)',visible.length>0&&visible.every(active),c=>{if(this.draft===null)this.draft=new Set(all);visible.forEach(k=>c?this.draft.add(k):this.draft.delete(k));this.render()});master.indeterminate=visible.some(active)&&!visible.every(active);for(let k of visible)add(this.label(k),active(k),c=>{if(this.draft===null)this.draft=new Set(all);c?this.draft.add(k):this.draft.delete(k);this.render()});}
- apply(){let op=this.op.value,a=this.arg.value,b=this.arg2.value;if(op&&(!a.trim()||(op==='between'&&(!b.trim()||Number(a)>Number(b))))){this.error.textContent='Enter valid filter values.';return;}let all=this.values();let values=this.draft===null||all.every(k=>this.draft.has(k))?null:[...this.draft];this.model=values===null&&!op?null:{values,op,a,b};this.params.filterChangedCallback();this.close();}
+ render(){let all=this.popupValues||this.values(),q=this.search.value.toLowerCase(),visible=all.filter(k=>this.label(k).toLowerCase().includes(q));this.list.replaceChildren();let active=k=>this.draft===null||this.draft.has(k);let add=(label,checked,fn)=>{let row=this.el('label','','display:flex;align-items:center;gap:7px;padding:4px;cursor:pointer;overflow-wrap:anywhere',this.list);let box=this.el('input','','accent-color:#1565c0;flex-shrink:0',row);box.type='checkbox';box.checked=checked;box.onchange=()=>fn(box.checked);row.append(document.createTextNode(label));return box};let master=add('(Select All)',visible.length>0&&visible.every(active),c=>{if(this.draft===null)this.draft=new Set(all);visible.forEach(k=>c?this.draft.add(k):this.draft.delete(k));this.render()});master.indeterminate=visible.some(active)&&!visible.every(active);for(let k of visible)add(this.label(k),active(k),c=>{if(this.draft===null)this.draft=new Set(all);c?this.draft.add(k):this.draft.delete(k);this.render()});}
+ apply(){let op=this.op.value,a=this.arg.value,b=this.arg2.value;if(op&&(!a.trim()||(op==='between'&&(!b.trim()||Number(a)>Number(b))))){this.error.textContent='Enter valid filter values.';return;}let all=this.popupValues||this.values();let values=this.draft===null||all.every(k=>this.draft.has(k))?null:[...this.draft];this.model=values===null&&!op?null:{values,op,a,b};this.params.filterChangedCallback();this.close();}
  close(){if(this.hidePopup)this.hidePopup();}
  getGui(){return this.gui;}
- afterGuiAttached(p){this.hidePopup=p&&p.hidePopup;this.draft=this.model&&this.model.values!==null?new Set(this.model.values):null;this.op.value=this.model?.op||'';this.arg.value=this.model?.a||'';this.arg2.value=this.model?.b||'';this.search.value='';this.error.textContent='';this.conditionUI();this.render();this.search.focus();}
+ afterGuiAttached(p){this.hidePopup=p&&p.hidePopup;this.draft=this.model&&this.model.values!==null?new Set(this.model.values):null;this.op.value=this.model?.op||'';this.arg.value=this.model?.a||'';this.arg2.value=this.model?.b||'';this.search.value='';this.error.textContent='';this.popupValues=this.values();this.conditionUI();this.render();this.search.focus();}
  isFilterActive(){return this.model!==null;}
  doesFilterPass(p){let m=this.model;if(!m)return true;let k=this.key(p.node);if(m.values!==null&&!m.values.includes(k))return false;if(!m.op)return true;if(k==='b:')return false;let v=k.slice(2),a=m.a,b=m.b;if(this.numeric){v=Number(v);a=Number(a);b=Number(b);if(!Number.isFinite(v))return false;}else{v=v.toLowerCase();a=a.toLowerCase();}switch(m.op){case 'eq':return v===a;case 'ne':return v!==a;case 'gt':return v>a;case 'ge':return v>=a;case 'lt':return v<a;case 'le':return v<=a;case 'between':return v>=a&&v<=b;case 'starts':return v.startsWith(a);case 'ends':return v.endsWith(a);case 'contains':return v.includes(a);case 'notcontains':return !v.includes(a);default:return true;}}
  getModel(){return this.model;}setModel(m){this.model=m||null;}
@@ -285,10 +282,12 @@ def filtered_table(df, k, **kwargs):
         numeric = pd.api.types.is_numeric_dtype(data[col])
         builder.configure_column(col, filter=checkbox_filter, floatingFilter=False, type="numericColumn" if numeric else "textColumn")
         if numeric and ('value' in col.lower() or 'pricing' in col.lower()):
-            builder.configure_column(col, valueFormatter=JsCode("function(p){return p.value == null ? '—' : Number(p.value).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});}"), minWidth=145)
+            builder.configure_column(col, valueFormatter=JsCode("function(p){return p.value == null ? '—' : Number(p.value).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});}"), minWidth=110 if k=="monthly_summary_grid" else 145)
     options = builder.build()
+    if k=='monthly_summary_grid':
+        options['autoSizeStrategy']={'type':'fitGridWidth'}
     options['suppressMenuHide'] = True
-    options['columnMenu'] = 'new'
+    options['columnMenu'] = 'legacy'
     options['suppressHeaderFilterButton'] = False
     options['rowHeight'] = 42
     options['headerHeight'] = 48
@@ -304,7 +303,10 @@ def filtered_table(df, k, **kwargs):
                       update_on=['filterChanged','sortChanged'], allow_unsafe_jscode=True,
                       enable_enterprise_modules=False, theme='streamlit',
                       custom_css={'.ag-header-cell-label':{'justify-content':'center'}})
-    return pd.DataFrame(response.data, columns=data.columns)
+    out = pd.DataFrame(response.data, columns=data.columns)
+    for col in data.columns:
+        if pd.api.types.is_numeric_dtype(data[col]): out[col]=pd.to_numeric(out[col],errors="coerce")
+    return out
 
 
 def records(d,k):
@@ -340,7 +342,8 @@ def bank_table(d,k):
     filtered_table(t,k+"_bank_grid",hide_index=True,use_container_width=True)
 
 def insights(d,k):
-    c,e=history(d, st.session_state["cache_token"])
+    if not st.checkbox("Open in-depth attempt analysis",key=k+"_load"): return
+    c,e=history(d)
     st.metric('Unique cases',len(d)); st.caption('Recorded applications, not confirmed login events. Missing history is not zero attempts.')
     if c.empty:return
     t=c.groupby('Attempt group').size().rename('Cases').reset_index(); t['Share %']=(100*t.Cases/len(c)).round(2)
@@ -348,7 +351,7 @@ def insights(d,k):
     st.caption(f'Attempt count / parsed history mismatches: {int(c["Count mismatch"].sum())}')
     b=st.selectbox('Attempt group',t['Attempt group'].tolist(),key=k+'attempt')
     ids=c.loc[c['Attempt group']==b,'leadCode']; h=e[e.leadCode.isin(ids)]
-    if st.checkbox('Cases in selected attempt group',key=k+'_show_group'): records(d[d.leadCode.isin(ids)],k+'group')
+    if st.checkbox('Cases in selected attempt group',key=k+'_group_open'): records(d[d.leadCode.isin(ids)],k+'group')
     if h.empty:st.info('No recorded attempt history in this group.');return
     table=h.groupby('Lender').agg(Cases=('leadCode','nunique'),Events=('leadCode','size')).reset_index()
     filtered_table(table,k+"_lender_grid",hide_index=True,use_container_width=True)
@@ -361,10 +364,9 @@ def insights(d,k):
     filtered_table(t,k+"_reason_grid",hide_index=True,use_container_width=True)
     st.caption('Multiple reasons may apply to one case. Transfer and cash movement are separate tags, not confirmed credit failures. Score bands are reported values, not eligibility rules.')
     reason=st.selectbox('Reason category',t.Tags.tolist(),key=k+'reason')
-    if st.checkbox('Matching lead records',key=k+'_show_reason'): records(d[d.leadCode.isin(z.loc[z.Tags==reason,'leadCode'])],k+'reasonopen')
+    if st.checkbox('Matching lead records',key=k+'_reason_open'): records(d[d.leadCode.isin(z.loc[z.Tags==reason,'leadCode'])],k+'reasonopen')
 
-@st.cache_data(show_spinner=False, max_entries=16, ttl=600)
-def monthly_business(d, session_token):
+def monthly_business(d):
     rows = []
     for month, g in d.groupby('_month', sort=True):
         p = g[g['_stage'].isin(PROJECT)]
@@ -382,7 +384,7 @@ def monthly_section(d):
     from plotly.subplots import make_subplots
     st.divider()
     st.subheader('Monthly Business Performance')
-    m = monthly_business(d, st.session_state["cache_token"])
+    m = monthly_business(d)
     if m.empty:
         st.info('No leads match the selected filters.')
         return
@@ -456,8 +458,9 @@ def load_master(content, sheet, session_token):
     return d
 
 def main():
-    if 'cache_token' not in st.session_state: st.session_state['cache_token']=uuid.uuid4().hex
-    st.sidebar.caption('Build: FAST-PLOTLY-01')
+    import uuid
+    if "cache_token" not in st.session_state: st.session_state["cache_token"] = uuid.uuid4().hex
+    st.sidebar.caption("Build: ORIGINAL-FORMAT-EXCEL-02")
     st.markdown("""<style>
     .block-container {max-width:100%;padding:2rem 1.25rem 1rem;}
     .tree-heading {text-align:center;font-size:15px;line-height:1.4;}
@@ -469,9 +472,9 @@ def main():
     f=st.sidebar.file_uploader('Master Excel',type=['xlsx'])
     if not f: st.info('Upload Rengy_Master_Data.xlsx to begin.');return
     content=f.getvalue()
-    sheets=workbook_sheets(content, st.session_state["cache_token"])
-    sheet=st.sidebar.selectbox('Sheet',sheets)
-    d=load_master(content,sheet, st.session_state["cache_token"])
+    token=st.session_state['cache_token']
+    sheets=workbook_sheets(content,token)
+    d=load_master(content,st.sidebar.selectbox('Sheet',sheets),token)
     for col in ['_month',REG,'Vendor / CP','Owner Name']:
         opts=sorted(d[col].unique()); selected=st.sidebar.multiselect(col,opts,key=col)
         if selected:d=d[d[col].isin(selected)]
