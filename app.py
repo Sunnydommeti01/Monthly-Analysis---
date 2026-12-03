@@ -189,7 +189,15 @@ def download(d,k):
     cols=[c for c in d if not c.startswith('_') and c not in ['Customer Name','Present Status','Progress','Reason']]
     st.download_button('Download all records in this view (CSV)',d[cols].to_csv(index=False).encode('utf-8-sig'),file_name='summary.csv',key=k,on_click='ignore')
 
+def vendor_breakdown(d,k):
+    x=d.assign(**{VENDOR:d[VENDOR].fillna('Unmapped / Direct').replace('', 'Unmapped / Direct')})
+    label='Project Count' if len(x) and x['_stage'].isin(PROJECT).all() else 'Lead Count'
+    t=x.groupby([VENDOR,REG],dropna=False).agg(**{label:('leadCode','nunique'),'Project Value':('Project Value',lambda v:v.sum(min_count=1))}).reset_index().sort_values([label,VENDOR],ascending=[False,True])
+    filtered_table(t,k+'_vendors',height=350)
+
 def record_toggle(d,k):
+    if st.checkbox('View Vendor / CP Breakdown',key=k+'_vendor_view'):
+        vendor_breakdown(d,k)
     if st.checkbox('View detailed lead records',key=k+'_view'):
         records(d,k+'_records')
 
@@ -236,6 +244,8 @@ def detail(d,title='Lead records',actions=None,kind='',depth=0,den=None):
                     bank=g[g[BANK].map(key).isin({'nps','bank','npsbank'})]
                     for j,(label,h,now,nxt) in enumerate([('NPS / Bank',bank,'Bank review is pending.','Follow up with the bank.'),('Other lenders',g.drop(bank.index),'Additional financial documents may be required.','Confirm and collect the required documents.')]):
                         if len(h): explanation(h,label,len(g),f'bank{i}_{j}',(now,nxt),True)
+    elif kind in PROJECT:
+        sub_table(d,'_raw_sub','project_sub')
     elif kind=='summary':
         for i,(name,g) in enumerate(groups(d,'leadStage')):
             explanation(g,pretty(name),len(d),f'summary{i}',rule(name))
@@ -255,7 +265,7 @@ def filtered_table(df, k, **kwargs):
     import json
     from streamlit.components.v1 import html
     data = df.reset_index(drop=True)
-    payload = {'cols':list(data.columns), 'rows':json.loads(data.to_json(orient='values',date_format='iso')), 'numeric':[bool(pd.api.types.is_numeric_dtype(data[c])) for c in data], 'total':None}
+    payload = {'cols':list(data.columns), 'rows':json.loads(data.to_json(orient='values',date_format='iso')), 'numeric':[bool(pd.api.types.is_numeric_dtype(data[c])) for c in data], 'total':None,'heatmap':kwargs.get('heatmap',False),'currency':kwargs.get('currency',False)}
     if 'total' in kwargs:
         payload['total'] = [None if pd.isna(kwargs['total'].get(c)) else kwargs['total'].get(c) for c in data.columns]
     encoded=json.dumps(payload,ensure_ascii=True,default=str).replace('<','\\u003c')
@@ -266,9 +276,9 @@ def filtered_table(df, k, **kwargs):
 LIGHT_TABLE = r"""<!doctype html><html><head><meta charset="utf-8"><style>
 *{box-sizing:border-box}body{margin:0;font:13px Arial,sans-serif;color:#102b4e}button,input,select{font:inherit;color:inherit}button{cursor:pointer;background:white;border:1px solid #cbd5e1;border-radius:4px;padding:5px 9px}button:hover{background:#eaf3fc}.wrap{height:calc(__HEIGHT__px - 34px);overflow:auto;border:1px solid #dce4ee;border-radius:7px}table{border-collapse:separate;border-spacing:0;width:100%;white-space:nowrap}th,td{text-align:center;padding:7px 9px;border-bottom:1px solid #e2e8f0}th{position:sticky;top:0;background:#edf3f9;z-index:1;font-weight:600}th button{padding:1px 5px;margin-left:6px}tr:nth-child(even){background:#f8fafc}tfoot td{background:#eaf3fc;font-weight:bold;position:sticky;bottom:0}.bar{display:flex;align-items:center;gap:7px;height:34px}.bar span{margin-right:auto}.menu{position:fixed;z-index:5;background:white;border:1px solid #b8c7d6;border-radius:7px;box-shadow:0 5px 20px #102b4e30;width:265px;padding:9px;max-height:calc(100vh - 8px);overflow:auto}.menu>*{margin-bottom:5px}.menu>button,.menu>input,.menu>select{display:block;width:100%;text-align:left}.list{max-height:135px;overflow:auto;border:1px solid #dce4ee;padding:4px}.list label{display:flex;gap:6px;align-items:center;padding:3px;overflow-wrap:anywhere}.foot{display:flex;justify-content:flex-end;gap:6px}.primary{background:#1565c0;color:white}.active{color:#1565c0;background:#dbeafe}input,select{padding:5px;border:1px solid #cbd5e1;border-radius:4px;min-width:0}
 </style></head><body><div class="wrap"><table><thead></thead><tbody></tbody><tfoot></tfoot></table></div><div class="bar"><span id="count"></span><button id="prev">‹</button><button id="next">›</button><select id="size"><option>25</option><option selected>50</option><option>100</option></select><button id="csv">CSV ↓</button></div><script>
-const D=__PAYLOAD__, filters=new Map(), unique=new Map();let page=0, size=50, sort=null, menu=null, shown=[];const $=s=>document.querySelector(s), el=(t,p,txt)=>{let e=document.createElement(t);if(txt!==undefined)e.textContent=txt;if(p)p.append(e);return e}, btn=(p,t,f)=>{let b=el('button',p,t);b.onclick=f;return b};const key=v=>v===null||v===''?'(Blanks)':String(v);const fmt=(v,i)=>v==null?'—':D.numeric[i]&&/value|pricing/i.test(D.cols[i])?Number(v).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}):String(v);const cmp=(a,b,i)=>D.numeric[i]&&a!=null&&b!=null?Number(a)-Number(b):key(a).localeCompare(key(b),undefined,{numeric:true});
+const D=__PAYLOAD__, filters=new Map(), unique=new Map();let page=0, size=50, sort=null, menu=null, shown=[];const $=s=>document.querySelector(s), el=(t,p,txt)=>{let e=document.createElement(t);if(txt!==undefined)e.textContent=txt;if(p)p.append(e);return e}, btn=(p,t,f)=>{let b=el('button',p,t);b.onclick=f;return b};const key=v=>v===null||v===''?'(Blanks)':String(v);const fmt=(v,i)=>v==null?'—':D.numeric[i]&&(D.currency||/value|pricing/i.test(D.cols[i]))?Number(v).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}):String(v);const cmp=(a,b,i)=>D.numeric[i]&&a!=null&&b!=null?Number(a)-Number(b):key(a).localeCompare(key(b),undefined,{numeric:true});
 function passes(v,f,i){if(f.set&&!f.set.has(key(v)))return false;if(!f.op)return true;if(v==null||v==='')return false;let a=D.numeric[i]?Number(v):String(v).toLowerCase(),b=D.numeric[i]?Number(f.arg):f.arg.toLowerCase();switch(f.op){case'eq':return a===b;case'ne':return a!==b;case'gt':return a>b;case'lt':return a<b;case'ge':return a>=b;case'le':return a<=b;case'contains':return a.includes(b);case'notcontains':return !a.includes(b);case'starts':return a.startsWith(b);case'ends':return a.endsWith(b);default:return true}}
-function render(){shown=D.rows.filter(r=>[...filters].every(([i,f])=>passes(r[i],f,i)));if(sort)shown.sort((a,b)=>sort.dir*cmp(a[sort.i],b[sort.i],sort.i));page=Math.min(page,Math.max(0,Math.ceil(shown.length/size)-1));let h=$('thead');h.replaceChildren();let tr=el('tr',h);D.cols.forEach((c,i)=>{let th=el('th',tr,c);let b=btn(th,filters.has(i)?'▼':'▾',()=>open(i,b));b.className=filters.has(i)?'active':'';b.title='Filter '+c});let body=$('tbody');body.replaceChildren();for(let r of shown.slice(page*size,(page+1)*size)){let tr=el('tr',body);r.forEach((v,i)=>el('td',tr,fmt(v,i)))}let foot=$('tfoot');foot.replaceChildren();if(D.total){let tr=el('tr',foot);D.cols.forEach((c,i)=>el('td',tr,i===0?'Total':fmt(shown.some(r=>r[i]!=null)?shown.reduce((a,r)=>a+(Number(r[i])||0),0):null,i)))}$('#count').textContent=`${shown.length.toLocaleString('en-IN')} / ${D.rows.length.toLocaleString('en-IN')} rows`;$('#prev').disabled=page===0;$('#next').disabled=(page+1)*size>=shown.length}
+function render(){shown=D.rows.filter(r=>[...filters].every(([i,f])=>passes(r[i],f,i)));if(sort)shown.sort((a,b)=>sort.dir*cmp(a[sort.i],b[sort.i],sort.i));page=Math.min(page,Math.max(0,Math.ceil(shown.length/size)-1));let h=$('thead');h.replaceChildren();let tr=el('tr',h);D.cols.forEach((c,i)=>{let th=el('th',tr,c);let b=btn(th,filters.has(i)?'▼':'▾',()=>open(i,b));b.className=filters.has(i)?'active':'';b.title='Filter '+c});let body=$('tbody');body.replaceChildren();for(let r of shown.slice(page*size,(page+1)*size)){let tr=el('tr',body);r.forEach((v,i)=>{let cell=el('td',tr,fmt(v,i));if(D.heatmap&&D.numeric[i]&&v!=null){let max=Math.max(1,...D.rows.map(r=>Number(r[i])||0));cell.style.backgroundColor='rgba(25,135,84,'+(0.05+0.45*Number(v)/max)+')'}})}let foot=$('tfoot');foot.replaceChildren();if(D.total){let tr=el('tr',foot);D.cols.forEach((c,i)=>el('td',tr,i===0?'Total':fmt(shown.some(r=>r[i]!=null)?shown.reduce((a,r)=>a+(Number(r[i])||0),0):null,i)))}$('#count').textContent=`${shown.length.toLocaleString('en-IN')} / ${D.rows.length.toLocaleString('en-IN')} rows`;$('#prev').disabled=page===0;$('#next').disabled=(page+1)*size>=shown.length}
 function close(){if(menu)menu.remove();menu=null}function open(i,anchor){close();let m=menu=el('div',document.body);m.className='menu';let rect=anchor.getBoundingClientRect();m.style.left=Math.max(0,Math.min(rect.left,innerWidth-270))+'px';m.style.top='3px';btn(m,'↑ Sort ascending',()=>{sort={i,dir:1};close();render()});btn(m,'↓ Sort descending',()=>{sort={i,dir:-1};close();render()});btn(m,'Clear filter from '+D.cols[i],()=>{filters.delete(i);page=0;close();render()});let f=filters.get(i)||{}, all=unique.get(i);if(!all){all=[...new Set(D.rows.map(r=>key(r[i])))].sort((a,b)=>cmp(a,b,i));unique.set(i,all)}let draft=new Set(f.set||all);let op=el('select',m);for(let [v,t] of [['','No condition'],['eq','Equals'],['ne','Does not equal'],...(D.numeric[i]?[['gt','Greater than'],['ge','Greater or equal'],['lt','Less than'],['le','Less or equal']]:[['contains','Contains'],['notcontains','Does not contain'],['starts','Begins with'],['ends','Ends with']])]){let o=el('option',op,t);o.value=v}op.value=f.op||'';let arg=el('input',m);arg.placeholder='Filter value';arg.value=f.arg||'';arg.style.display=op.value?'block':'none';op.onchange=()=>arg.style.display=op.value?'block':'none';let q=el('input',m);q.placeholder='Search';let list=el('div',m);list.className='list';let visible=[];function draw(){visible=all.filter(v=>v.toLowerCase().includes(q.value.toLowerCase()));list.replaceChildren();let label=el('label',list),master=el('input',label);master.type='checkbox';el('span',label,'(Select All)');let sync=()=>{master.checked=visible.length>0&&visible.every(v=>draft.has(v));master.indeterminate=!master.checked&&visible.some(v=>draft.has(v))};master.onchange=()=>{for(let v of visible)master.checked?draft.add(v):draft.delete(v);draw()};let batch=visible.slice(0,250);for(let v of batch){let l=el('label',list),b=el('input',l);b.type='checkbox';b.checked=draft.has(v);b.onchange=()=>{b.checked?draft.add(v):draft.delete(v);sync()};el('span',l,v)}if(visible.length>250)el('div',list,'First 250 values shown. Search to find more. Select All applies to all matches.');sync()}q.oninput=draw;draw();let foot=el('div',m);foot.className='foot';btn(foot,'OK',()=>{if(op.value&&(!arg.value.trim()||(D.numeric[i]&&!Number.isFinite(Number(arg.value)))))return;if(draft.size===all.length&&!op.value)filters.delete(i);else filters.set(i,{set:draft.size===all.length?null:draft,op:op.value,arg:arg.value});page=0;close();render()}).className='primary';btn(foot,'Cancel',close);q.focus()}
 $('#prev').onclick=()=>{page--;render()};$('#next').onclick=()=>{page++;render()};$('#size').onchange=e=>{size=Number(e.target.value);page=0;render()};$('#csv').onclick=()=>{let quote=v=>'"'+String(v??'').replace(/^[=+@-]/,m=>"'"+m).replaceAll('"','""')+'"';let csv=[D.cols,...shown].map(r=>r.map(quote).join(',')).join('\r\n');let u=URL.createObjectURL(new Blob(['\ufeff',csv],{type:'text/csv'}));let a=el('a',document.body);a.href=u;a.download='filtered_records.csv';a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000)};document.addEventListener('keydown',e=>{if(e.key==='Escape')close()});render();
 </script></body></html>"""
@@ -284,9 +294,11 @@ def records(d,k):
 def sub_table(d,col,k):
     t=d.groupby(col).agg(Leads=('leadCode','nunique'),**{'Project Value':('Project Value',lambda x:x.sum(min_count=1))}).reset_index()
     t['Share %']=(100*t.Leads/max(len(d),1)).round(2)
+    if len(d) and d['_stage'].isin(PROJECT).all(): t=t.rename(columns={'Leads':'Projects'})
+    t=t.rename(columns={col:'Sub-stage'})
     filtered_table(t,k+"_sub_grid",hide_index=True,use_container_width=True)
     if not t.empty:
-        selected=st.selectbox('Sub-stage records',t[col].tolist(),key=k+'select'); records(d[d[col]==selected],k+'records')
+        selected=st.selectbox('Sub-stage records',t['Sub-stage'].tolist(),key=k+'select'); record_toggle(d[d[col]==selected],k+'records')
 
 def node(title,d,den,k,color=BLUE,actions=None,solid=False,extra=None,kind=''):
     names={'dpr':'DPR','netmetering':'Net Metering','logindone':'Login Done','documentssubmitted':'Documents Submitted','closelost':'Close Lost','paymentpending':'Payment Pending','documentspending':'Documents Pending'}
@@ -315,25 +327,29 @@ def insights(d,k):
     c,e=cached[1]
     st.metric('Unique cases',len(d)); st.caption('Recorded applications, not confirmed login events. Missing history is not zero attempts.')
     if c.empty:return
-    t=c.groupby('Attempt group').size().rename('Cases').reset_index(); t['Share %']=(100*t.Cases/len(c)).round(2)
+    counts=c.groupby('Attempt group').size(); maximum=max(6,int(c['Recorded attempts'].max()) if c['Recorded attempts'].notna().any() else 0); labels=[f'{i} attempts' for i in range(0 if '0 attempts' in counts else 1,maximum+1)]+['History missing']; t=counts.reindex(labels,fill_value=0).rename('Unique Leads').rename_axis('Attempt group').reset_index(); t['Share %']=(100*t['Unique Leads']/len(c)).round(2)
     filtered_table(t,k+"_attempt_grid",hide_index=True,use_container_width=True)
     st.caption(f'Attempt count / parsed history mismatches: {int(c["Count mismatch"].sum())}')
     b=st.selectbox('Attempt group',t['Attempt group'].tolist(),key=k+'attempt')
     ids=c.loc[c['Attempt group']==b,'leadCode']; h=e[e.leadCode.isin(ids)]
-    if st.checkbox('Cases in selected attempt group',key=k+'_group_open'): records(d[d.leadCode.isin(ids)],k+'group')
+    record_toggle(d[d.leadCode.isin(ids)],k+'group')
+    if b=='History missing':
+        st.caption('Neither a valid reported attempt count nor a recognizable numbered Progress entry was found. This does not establish zero attempts.')
+        audit=d[d.leadCode.isin(ids)].copy(); audit['Progress present']=audit.get('Progress',pd.Series('',index=audit.index)).fillna('').astype(str).str.strip().ne(''); audit['Reported attempts']=audit.get('Login Attempts',pd.Series(index=audit.index,dtype=float)); filtered_table(audit[['leadCode','Reported attempts','Progress present']],k+'_audit')
     if h.empty:st.info('No recorded attempt history in this group.');return
     table=h.groupby('Lender').agg(Cases=('leadCode','nunique'),Events=('leadCode','size')).reset_index()
-    filtered_table(table,k+"_lender_grid",hide_index=True,use_container_width=True)
+    filtered_table(table.rename(columns={'Cases':'Unique Leads','Events':'Recorded Occurrences'}),k+"_lender_grid",hide_index=True,use_container_width=True)
     bank=st.selectbox('Lender',['All']+table.Lender.tolist(),key=k+'lender'); h=h if bank=='All' else h[h.Lender==bank]
-    filtered_table(h.groupby('Status').size().rename('Events').reset_index(),k+'_status_grid',hide_index=True)
+    record_toggle(d[d.leadCode.isin(h.leadCode)],k+'lender_records')
+    filtered_table(h.groupby('Status').size().rename('Recorded Occurrences').reset_index(),k+'_status_grid',hide_index=True)
     # Only rejected or close-lost events contribute to reason counts.
     z=h[h.Status.map(key).isin(LOST)].explode('Tags')
     if z.empty:return
     t=z.groupby('Tags').agg(Cases=('leadCode','nunique'),Events=('leadCode','size')).reset_index().sort_values('Cases',ascending=False)
-    filtered_table(t,k+"_reason_grid",hide_index=True,use_container_width=True)
+    filtered_table(t.rename(columns={'Tags':'Reason Category','Cases':'Unique Leads','Events':'Recorded Occurrences'}),k+"_reason_grid",hide_index=True,use_container_width=True)
     st.caption('Multiple reasons may apply to one case. Transfer and cash movement are separate tags, not confirmed credit failures. Score bands are reported values, not eligibility rules.')
     reason=st.selectbox('Reason category',t.Tags.tolist(),key=k+'reason')
-    if st.checkbox('Matching lead records',key=k+'_reason_open'): records(d[d.leadCode.isin(z.loc[z.Tags==reason,'leadCode'])],k+'reasonopen')
+    record_toggle(d[d.leadCode.isin(z.loc[z.Tags==reason,'leadCode'])],k+'reasonopen')
 
 def monthly_business(d):
     rows = []
@@ -454,12 +470,12 @@ def render_tree(d):
             k=key(name); node(pretty(name),g,len(q['credit']),f'credit{i}',RED if k in LOST else GREEN if k=='approved' else BLUE,None if k in LOST else rule(name),kind=k)
     with e:
         node('Converted Projects',q['projects'],len(moved),'projects',GREEN)
-        for i,(name,g) in enumerate(groups(q['projects'],'leadStage',('netmetering','dispatch','dpr','installation','handover'))): node(pretty(name),g,len(q['projects']),f'project{i}',GREEN,rule(name))
+        for i,(name,g) in enumerate(groups(q['projects'],'leadStage',('netmetering','dispatch','dpr','installation','handover'))): node(pretty(name),g,len(q['projects']),f'project{i}',GREEN,rule(name),kind=key(name))
     node('Status Review',review,len(d),'review',GREY)
     st.caption('Percentages use the immediate parent. Values exclude missing prices. Moved to Credit retains the combined credit/project reporting definition.')
 
 VENDOR='Vendor / CP'
-VENDOR_CATEGORIES=['Super Active','Active','Single Project','Inactive','Zero Activity']
+VENDOR_CATEGORIES=['Super Active','Active','Single Project','Inactive']
 
 def vendor_matrix(d, universe, months):
     def clean(frame):
@@ -480,7 +496,7 @@ def vendor_matrix(d, universe, months):
     regions=g[REG].agg(lambda x:', '.join(sorted(set(x.astype(str)))))
     t[REG]=regions.reindex(t.index).fillna(t[REG])
     n=t['Total Leads']; j=t['Total Projects']
-    t['Activity']='Zero Activity'
+    t['Activity']='Inactive'
     t.loc[n.gt(0),'Activity']='Inactive'; t.loc[j.eq(1),'Activity']='Single Project'; t.loc[j.between(2,10),'Activity']='Active'; t.loc[j.gt(10),'Activity']='Super Active'
     t['Conversion %']=(100*j/n.where(n.ne(0))).round(2)
     for out,src,count in [('Project Value','Project Value',n),('Converted Value','_converted',j),('Pending Value','_pending',n-j)]:
@@ -492,7 +508,7 @@ def vendor_matrix(d, universe, months):
         else: z=pd.DataFrame({'size':0,'sum':0},index=t.index)
         t[m]=[f'{l}/{p}\n{pct(p,l):.1f}%' if l else '0/0\nN/A' for l,p in zip(z['size'],z['sum'])]
     cols=[VENDOR,REG,'Activity',*months,'Total Leads','Total Projects','Conversion %','Project Value','Converted Value','Pending Value','Missing Price']
-    return t[cols].sort_values(['Total Projects','Total Leads',VENDOR],ascending=[False,False,True]).reset_index(drop=True)
+    return t.loc[t['Total Leads'].gt(0),cols].sort_values(['Total Projects','Total Leads',VENDOR],ascending=[False,False,True]).reset_index(drop=True)
 
 def vendor_filtered_table(df, month_cols):
     import json
@@ -505,8 +521,11 @@ def vendor_filtered_table(df, month_cols):
     template=LIGHT_TABLE.replace('<table><thead>', '<table><colgroup></colgroup><thead>')
     template=template.replace('</style>', VENDOR_TABLE_CSS+'</style>',1)
     template=template.replace('function render(){', VENDOR_TABLE_JS+'\nfunction render(){',1)
+    template=template.replace('<div class="wrap">','<div style="height:36px;display:flex;align-items:center;gap:8px"><b>Filter</b><select id="vendorOrder"><option>Projects &amp; Leads</option><option>Projects</option><option>Leads</option></select></div><div class="wrap">',1).replace('calc(__HEIGHT__px - 34px)','calc(__HEIGHT__px - 70px)')
+    template=template.replace('if(sort)shown.sort((a,b)=>sort.dir*cmp(a[sort.i],b[sort.i],sort.i));','if(sort)shown.sort((a,b)=>sort.dir*cmp(a[sort.i],b[sort.i],sort.i));else {let p=D.cols.indexOf("Total Projects"),l=D.cols.indexOf("Total Leads"),n=D.cols.indexOf("Vendor / CP"),m=$("#vendorOrder").value;shown.sort((a,b)=>(m==="Leads"?b[l]-a[l]:b[p]-a[p]||(m==="Projects & Leads"?b[l]-a[l]:0))||cmp(a[n],b[n],n));}')
+    template=template.replace("$('#prev').onclick","$('#vendorOrder').onchange=()=>{sort=null;page=0;render()};$('#prev').onclick",1)
     template=template.replace("let th=el('th',tr,c);", "let th=el('th',tr);el('span',th,c);")
-    template=template.replace("r.forEach((v,i)=>el('td',tr,fmt(v,i)))", "r.forEach((v,i)=>vendorCell(tr,v,i))")
+    template=template.replace("r.forEach((v,i)=>{let cell=el('td',tr,fmt(v,i));if(D.heatmap&&D.numeric[i]&&v!=null){let max=Math.max(1,...D.rows.map(r=>Number(r[i])||0));cell.style.backgroundColor='rgba(25,135,84,'+(0.05+0.45*Number(v)/max)+')'}})", "r.forEach((v,i)=>vendorCell(tr,v,i))")
     template=template.replace('size=50','size=25',1).replace('<option>25</option><option selected>50</option>','<option selected>25</option><option>50</option>')
     template=template.replace("a.download='filtered_records.csv'", "a.download='Vendor_Performance.csv'")
     html(template.replace('__HEIGHT__','720').replace('__PAYLOAD__',encoded),height=728,scrolling=False)
@@ -526,12 +545,12 @@ def vendor_section(t, months):
     counts=t.Activity.value_counts(); total=len(t)
     colors=[GREEN,BLUE,'#7950A0',ORANGE,GREY]
     descriptions=['11+ projects','2–10 projects','Exactly 1 project','Leads, no projects','No leads or projects']
-    cards=st.columns(5)
+    cards=st.columns(4)
     for c,cat,color,desc in zip(cards,VENDOR_CATEGORIES,colors,descriptions):
         n=int(counts.get(cat,0))
         with c:
             st.markdown(f'<div style="border:1px solid #dce4ee;border-top:4px solid {color};border-radius:9px;padding:12px 5px;text-align:center;background:{BG.get(color,"#F5F3FA")}"><b style="color:{color}">{escape(cat)}</b><div style="font-size:30px;font-weight:750;color:#102B4E">{n:,}</div><div style="font-size:13px">{pct(n,total):.1f}% of {total:,} vendors</div><div style="font-size:12px;color:#64748B">{desc}</div></div>',unsafe_allow_html=True)
-    st.caption('Zero Activity counts previously observed vendors only. A complete registered vendor master is required to count vendors who have never generated leads. Unmapped / Direct leads are excluded.')
+    st.caption('Only vendors with leads in the selected scope are included. Unmapped / Direct leads are excluded.')
     vendor_exploration(t, months)
 
 @st.fragment
@@ -540,7 +559,8 @@ def vendor_exploration(t, months):
     a,b,c=st.columns([2,2,2]);
     with a: category=st.selectbox('Vendor activity',['All vendors',*VENDOR_CATEGORIES],key='vendor_activity')
     with b: query=st.text_input('Search vendor or region',key='vendor_search')
-    with c: sort=st.selectbox('Filter',['Projects & Leads','Projects','Leads'],key='vendor_order_v6')
+    with c: st.caption('Choose Projects & Leads, Projects or Leads inside the table below.')
+    sort='Projects & Leads'
     v=t if category=='All vendors' else t[t.Activity.eq(category)]
     if query: v=v[v[VENDOR].str.contains(query,case=False,regex=False)|v[REG].str.contains(query,case=False,regex=False)]
     order={'Projects & Leads':['Total Projects','Total Leads'], 'Projects':['Total Projects'], 'Leads':['Total Leads']}[sort]
@@ -557,10 +577,26 @@ def vendor_exploration(t, months):
     st.caption('Vendor identity uses case-insensitive names with normalized spaces; similar spellings are not merged. Multi-region vendors are counted once. Missing prices are not treated as zero.')
 
 
+def regional_matrices(d):
+    months=sorted(d['_month'].unique())
+    regions=sorted(d[REG].unique())
+    p=d[d['_stage'].isin(PROJECT)]
+    for title,metric in [('Region-wise Monthly Project Count','count'),('Region-wise Monthly Converted Value (INR)','value')]:
+        st.markdown('**'+title+'**')
+        g=p.groupby([REG,'_month'])
+        series=g.size() if metric=='count' else g['Project Value'].sum(min_count=1)
+        index=pd.MultiIndex.from_product([regions,months],names=[REG,'_month'])
+        t=series.reindex(index,fill_value=0).unstack().reindex(columns=months)
+        t['Total']=t.sum(axis=1,min_count=1)
+        t=t.sort_values('Total',ascending=False).reset_index()
+        t=t.rename(columns={m:pd.to_datetime(m,format='%Y-%m').strftime('%b %y') for m in months if re.fullmatch(r'\d{4}-\d{2}',m)})
+        filtered_table(t,'regional_'+metric,height=350,heatmap=True,total={c:None for c in t.columns},currency=metric=='value')
+    st.caption('Partner Region only. Month refers to lead creation; converted value is recorded project value, not collected revenue. Missing prices are excluded.')
+
 def main():
     import uuid
     if "cache_token" not in st.session_state: st.session_state["cache_token"] = uuid.uuid4().hex
-    st.sidebar.caption("Build: PRESENTATION-FAST-08")
+    st.sidebar.caption("Build: CONSOLIDATED-FAST-09")
     st.markdown("""<style>
     .block-container {max-width:100%;padding:2rem 1.25rem 1rem;}
     .tree-heading {text-align:center;font-size:15px;line-height:1.4;}
@@ -584,7 +620,9 @@ def main():
     sheet=st.sidebar.selectbox('Sheet',sheets)
     cached=st.session_state.get('master_prepared')
     if cached is None or cached[0]!=sheet:
-        cached=(sheet,load_master(content,sheet,token))
+        try: cached=(sheet,load_master(content,sheet,token))
+        except ValueError as exc:
+            st.error(str(exc)); return
         st.session_state['master_prepared']=cached
     d=cached[1]
     with st.sidebar.form('dashboard_filters'):
@@ -607,6 +645,7 @@ def main():
     selected, matrix, selected_months=cache[scope]
     render_tree(selected)
     monthly_section(selected)
+    regional_matrices(selected)
     if show_vendor:
         if matrix is None:
             matrix=vendor_matrix(d,universe,months)
