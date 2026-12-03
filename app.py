@@ -425,6 +425,7 @@ def load_master(content, sheet, session_token):
     d['_month']=dates.dt.strftime('%Y-%m').fillna('Unknown date')
     return d
 
+@st.fragment
 def render_tree(d):
     q=split(d); early=pd.concat([q['details'],q['survey'],q['pricing']]); near=q['pre']; moved=pd.concat([q['credit'],q['projects']]); review=pd.concat([q['other'],q['unknown']]); notm=pd.concat([early,near])
     _,root,_=st.columns([1,1.4,1]);
@@ -461,27 +462,37 @@ VENDOR='Vendor / CP'
 VENDOR_CATEGORIES=['Super Active','Active','Single Project','Inactive','Zero Activity']
 
 def vendor_matrix(d, universe, months):
-    # One row per recorded vendor name; region lists preserve multi-region activity.
-    def clean(x): return x.astype(str).str.strip().str.replace(r'\s+',' ',regex=True)
-    def mapped(x): return ~x.str.casefold().isin(INVALID | {'unmapped / direct','unmapped','direct'})
-    u=universe.copy(); u[VENDOR]=clean(u[VENDOR]); u=u[mapped(u[VENDOR])]
-    a=d.copy(); a[VENDOR]=clean(a[VENDOR]); a=a[mapped(a[VENDOR])]
-    u['_vendor_id']=u[VENDOR].str.casefold(); a['_vendor_id']=a[VENDOR].str.casefold()
-    by={k:g for k,g in a.groupby('_vendor_id',sort=False)}
-    rows=[]
-    for k,g in u.groupby('_vendor_id',sort=False):
-        h=by.get(k,a.iloc[:0]); p=h[h._stage.isin(PROJECT)]; q=h[~h._stage.isin(PROJECT)]
-        n,j=len(h),len(p)
-        category='Super Active' if j>10 else 'Active' if j>1 else 'Single Project' if j==1 else 'Inactive' if n else 'Zero Activity'
-        row={VENDOR:g[VENDOR].iloc[0],REG:', '.join(sorted((h if n else g)[REG].astype(str).unique())), 'Activity':category}
-        mg={m:t for m,t in h.groupby('_month',sort=False)}
-        for m in months:
-            t=mg.get(m,h.iloc[:0]); l=len(t); z=int(t._stage.isin(PROJECT).sum()); rate=f'{pct(z,l):.1f}%' if l else 'N/A'
-            row[m]=f'{l}/{z}\n{rate}'
-        row.update({'Total Leads':n,'Total Projects':j,'Conversion %':round(pct(j,n),2) if n else None,'Project Value':value(h) if n else 0.,'Converted Value':value(p) if j else 0.,'Pending Value':value(q) if len(q) else 0.,'Missing Price':int(h['Project Value'].isna().sum())})
-        rows.append(row)
+    def clean(frame):
+        x=frame[[VENDOR,REG,'_stage','_month','Project Value']].copy()
+        x[VENDOR]=x[VENDOR].astype(str).str.strip().str.replace(r'\s+',' ',regex=True)
+        x['_vendor_id']=x[VENDOR].str.casefold()
+        return x[~x['_vendor_id'].isin(INVALID | {'unmapped / direct','unmapped','direct'})]
+    u=clean(universe); a=clean(d)
+    base=u.groupby('_vendor_id',sort=False).agg(**{VENDOR:(VENDOR,'first'),REG:(REG,lambda x:', '.join(sorted(set(x.astype(str)))))})
+    a['_project']=a['_stage'].isin(PROJECT)
+    a['_converted']=a['Project Value'].where(a['_project'])
+    a['_pending']=a['Project Value'].where(~a['_project'])
+    a['_missing']=a['Project Value'].isna()
+    g=a.groupby('_vendor_id',sort=False)
+    counts=g.agg(**{'Total Leads':('_project','size'),'Total Projects':('_project','sum'),'Missing Price':('_missing','sum')})
+    t=base.join(counts)
+    for c in ['Total Leads','Total Projects','Missing Price']: t[c]=t[c].fillna(0).astype(int)
+    regions=g[REG].agg(lambda x:', '.join(sorted(set(x.astype(str)))))
+    t[REG]=regions.reindex(t.index).fillna(t[REG])
+    n=t['Total Leads']; j=t['Total Projects']
+    t['Activity']='Zero Activity'
+    t.loc[n.gt(0),'Activity']='Inactive'; t.loc[j.eq(1),'Activity']='Single Project'; t.loc[j.between(2,10),'Activity']='Active'; t.loc[j.gt(10),'Activity']='Super Active'
+    t['Conversion %']=(100*j/n.where(n.ne(0))).round(2)
+    for out,src,count in [('Project Value','Project Value',n),('Converted Value','_converted',j),('Pending Value','_pending',n-j)]:
+        t[out]=g[src].sum(min_count=1).reindex(t.index).where(count.ne(0),0.)
+    monthly=a.groupby(['_vendor_id','_month'])['_project'].agg(['size','sum'])
+    for m in months:
+        if m in monthly.index.get_level_values(1):
+            z=monthly.xs(m,level=1).reindex(t.index).fillna(0).astype(int)
+        else: z=pd.DataFrame({'size':0,'sum':0},index=t.index)
+        t[m]=[f'{l}/{p}\n{pct(p,l):.1f}%' if l else '0/0\nN/A' for l,p in zip(z['size'],z['sum'])]
     cols=[VENDOR,REG,'Activity',*months,'Total Leads','Total Projects','Conversion %','Project Value','Converted Value','Pending Value','Missing Price']
-    return pd.DataFrame(rows,columns=cols).sort_values(['Total Projects','Total Leads',VENDOR],ascending=[False,False,True]).reset_index(drop=True)
+    return t[cols].sort_values(['Total Projects','Total Leads',VENDOR],ascending=[False,False,True]).reset_index(drop=True)
 
 def vendor_filtered_table(df, month_cols):
     import json
@@ -508,11 +519,9 @@ D.widths.forEach(w=>{let c=el('col',$('colgroup'));c.style.width=w+'%'});
 function vendorCell(tr,v,i){let td=el('td',tr);if(D.months[i]&&v!=null){let [pair,rate]=String(v).split('\n');el('strong',td,pair);let p=el('span',td,rate||'N/A');let n=parseFloat(rate);p.style.color=Number.isNaN(n)?'#64748b':n>=50?'#198754':n===0?'#b91c1c':'#d97706'}else if(D.cols[i]==='Conversion %'&&v!=null){td.textContent=Number(v).toFixed(2)+'%'}else{td.textContent=fmt(v,i)}}
 """
 
-@st.fragment
-def vendor_section(d, universe, months):
+def vendor_section(t, months):
     from html import escape
     st.divider(); st.subheader('Vendor / CP Performance & Intelligence')
-    t=vendor_matrix(d,universe,months)
     if t.empty: st.info('No mapped vendors in the selected scope.'); return
     counts=t.Activity.value_counts(); total=len(t)
     colors=[GREEN,BLUE,'#7950A0',ORANGE,GREY]
@@ -523,6 +532,10 @@ def vendor_section(d, universe, months):
         with c:
             st.markdown(f'<div style="border:1px solid #dce4ee;border-top:4px solid {color};border-radius:9px;padding:12px 5px;text-align:center;background:{BG.get(color,"#F5F3FA")}"><b style="color:{color}">{escape(cat)}</b><div style="font-size:30px;font-weight:750;color:#102B4E">{n:,}</div><div style="font-size:13px">{pct(n,total):.1f}% of {total:,} vendors</div><div style="font-size:12px;color:#64748B">{desc}</div></div>',unsafe_allow_html=True)
     st.caption('Zero Activity counts previously observed vendors only. A complete registered vendor master is required to count vendors who have never generated leads. Unmapped / Direct leads are excluded.')
+    vendor_exploration(t, months)
+
+@st.fragment
+def vendor_exploration(t, months):
     st.markdown('**Data exploration**')
     a,b,c=st.columns([2,2,2]);
     with a: category=st.selectbox('Vendor activity',['All vendors',*VENDOR_CATEGORIES],key='vendor_activity')
@@ -547,7 +560,7 @@ def vendor_section(d, universe, months):
 def main():
     import uuid
     if "cache_token" not in st.session_state: st.session_state["cache_token"] = uuid.uuid4().hex
-    st.sidebar.caption("Build: VENDOR-FILTERS-07")
+    st.sidebar.caption("Build: PRESENTATION-FAST-08")
     st.markdown("""<style>
     .block-container {max-width:100%;padding:2rem 1.25rem 1rem;}
     .tree-heading {text-align:center;font-size:15px;line-height:1.4;}
@@ -566,6 +579,7 @@ def main():
         st.session_state['master_fingerprint']=fingerprint
         st.session_state['master_sheets']=workbook_sheets(content,token)
         st.session_state.pop('master_prepared',None)
+        st.session_state.pop('presentation_scopes',None)
     sheets=st.session_state['master_sheets']
     sheet=st.sidebar.selectbox('Sheet',sheets)
     cached=st.session_state.get('master_prepared')
@@ -577,6 +591,7 @@ def main():
         selections={}
         for col in ['_month',REG,'Vendor / CP','Owner Name']:
             opts=sorted(d[col].unique()); selections[col]=st.multiselect(col,opts,key=col)
+        show_vendor=st.checkbox('Show vendor intelligence',value=True,key='presentation_vendor')
         st.form_submit_button('Apply dashboard filters')
     for col,selected in selections.items():
         if selected: d=d[d[col].isin(selected)]
@@ -584,7 +599,17 @@ def main():
     for col in [REG,VENDOR,"Owner Name"]:
         if selections[col]: universe=universe[universe[col].isin(selections[col])]
     months=sorted(selections["_month"] or universe["_month"].unique().tolist())
-    render_tree(d)
-    monthly_section(d)
-    vendor_section(d,universe,months)
+    scope=(fingerprint,sheet,tuple((c,tuple(sorted(v))) for c,v in selections.items()))
+    cache=st.session_state.setdefault('presentation_scopes',{})
+    if scope not in cache:
+        if len(cache)>=6: cache.pop(next(iter(cache)))
+        cache[scope]=(d,None,months)
+    selected, matrix, selected_months=cache[scope]
+    render_tree(selected)
+    monthly_section(selected)
+    if show_vendor:
+        if matrix is None:
+            matrix=vendor_matrix(d,universe,months)
+            cache[scope]=(selected,matrix,selected_months)
+        vendor_section(matrix,selected_months)
 if __name__=='__main__':main()
